@@ -23,6 +23,38 @@ test('folder links outside configured host root use the request host', async () 
     assert.equal(inside.list[0].sharePath, '/folder/')
 })
 
+test('listing and deleting links always enforce ownership', async () => {
+    const state = makePlugin({ links: [
+        { uri: '/f', token: 'mine', by: 'u' },
+        { uri: '/f', token: 'theirs', by: 'v' },
+    ] })
+    const ctx = makeCtx()
+    await assert.rejects(state.customRest.get_links([], ctx), e => e === 400)
+    assert.throws(() => state.customRest.del_link({}, ctx), e => e === 400)
+    assert.deepEqual((await state.customRest.get_links({}, ctx)).list.map(x => x.token), ['mine'])
+    state.customRest.del_link({ token: 'theirs' }, ctx)
+    assert.equal(state.links.length, 2)
+    state.customRest.del_link({ token: 'mine' }, ctx)
+    assert.deepEqual(state.links.map(x => x.token), ['theirs'])
+})
+
+test('guests can redeem existing links but only signed-in creators manage links', async () => {
+    const links = [{ token: 'legacy', by: '', uri: '/f' }, { token: 'old', uri: '/g' }]
+    let downloads = 0
+    const state = makePlugin({ links, serveFileNode() { downloads++ } })
+    const ctx = { ...makeCtx(), username: '' }
+    await assert.rejects(state.customRest.link({ uri: '/f' }, ctx), e => e === 401)
+    assert.equal(await state.customRest.get_links({}, ctx), false)
+    assert.throws(() => state.customRest.del_link({ token: 'legacy' }, ctx), e => e === 401)
+    const entry = { n: 'f' }
+    state.onDirEntry({ ctx, entry, node: { uri: '/f' } })
+    assert.equal(entry.shareLinks, undefined)
+    assert.deepEqual((await state.customRest.get_links({}, makeCtx())).list, [])
+    for (const { token } of links)
+        await state.middleware({ ...ctx, query: { sharelink: token } })
+    assert.equal(downloads, 2)
+})
+
 test('includePath is saved only for folder links', async () => {
     const state = makePlugin()
     const ctx = makeCtx()
@@ -33,6 +65,16 @@ test('includePath is saved only for folder links', async () => {
     const file = await state.customRest.link({ uri: '/file.txt', includePath: false }, ctx)
     assert.equal('includePath' in file, false)
     assert.equal(state.links.at(-1).includePath, undefined)
+})
+
+test('only the server assigns link ownership, creation time and source', async () => {
+    const state = makePlugin()
+    await state.customRest.link({ uri: '/file.txt', by: 'other', creation: 1, source: '/elsewhere', extra: true }, makeCtx())
+    const link = state.links[0]
+    assert.equal(link.by, 'u')
+    assert.ok(link.creation instanceof Date)
+    assert.equal(link.source, '/tmp/source')
+    assert.equal('extra' in link, false)
 })
 
 test('short folder links redirect to the stored folder path', async () => {
@@ -120,8 +162,9 @@ test('existing folder links copy the saved short-url preference', async () => {
     }
 })
 
-function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {} } = {}) {
+function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {} } = {}) {
     const state = { links: links.slice() }
+    let updateLinks
     const ret = plugin.init({
         _: makeLodash(),
         require(id) {
@@ -134,11 +177,12 @@ function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {} } = {
                 normalizeFilename: x => x.normalize('NFC'),
                 nodeIsFolder: node => node.isFolder,
             }
-            if (id === './serveFile') return { serveFileNode() {} }
+            if (id === './serveFile') return { serveFileNode }
             if (id === 'fs/promises') return require('node:fs/promises')
             throw new Error(id)
         },
         subscribeConfig(name, cb) {
+            updateLinks = cb
             cb(state.links)
         },
         setInterval() {},
@@ -147,9 +191,10 @@ function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {} } = {
             return name === 'onlyFor' ? ['u'] : undefined
         },
         ctxBelongsTo: () => true,
-        getCurrentUsername: () => 'u',
+        getCurrentUsername: ctx => ctx.username ?? 'u',
         setConfig(name, value) {
             state.links = value
+            updateLinks(value)
         },
         misc: { randomId: () => 'generated-token' },
         log: () => {},
@@ -175,6 +220,7 @@ function makeCtx({ url = 'http://localhost/', path = '/', query = {}, root, revP
 
 function makeLodash() {
     return {
+        isPlainObject: obj => Boolean(obj && Object.getPrototypeOf(obj) === Object.prototype),
         find: (arr, pred) => arr.find(matches(pred)),
         filter: (arr, pred) => arr.filter(matches(pred)),
         remove(arr, pred) {

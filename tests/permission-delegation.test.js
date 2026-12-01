@@ -6,7 +6,7 @@ const plugin = require('../dist/plugin.js')
 test('folder links cannot grant permissions the creator does not have', async () => {
     const { customRest } = makePlugin(['can_read', 'can_list', 'can_see'])
     await assert.rejects(
-        customRest.link({ uri: '/Movies/', isFolder: false, perms: ['list', 'delete'] }, {}),
+        customRest.link({ uri: '/Movies/', isFolder: false, perms: ['list', 'delete'] }, { username: 'member' }),
         /missing permission/)
 })
 
@@ -29,7 +29,7 @@ test('only independent permissions count when creating a link', async () => {
 test('a share-link cookie does not prevent independently authorized sharing', async () => {
     const { visit, customRest, savedLinks } = makePlugin(['can_read', 'can_list', 'can_see'])
     await customRest.link({ uri: '/Movies/', perms: ['list'] }, await visit())
-    assert.equal(savedLinks.at(-1).by, '')
+    assert.equal(savedLinks.at(-1).by, 'member')
 })
 
 test('another loaded copy cannot supply permissions for link creation', async () => {
@@ -85,8 +85,8 @@ function makePlugin(directPermissions, listeners = []) {
         return statuses.length ? Math.max(...statuses) === 0 : directPermissions.includes(perm)
     }
 
-    async function visit(username = '') {
-        const ctx = { username, query: {}, cookies: { get: () => shared.token, set() {} } }
+    async function visit(username = 'member') {
+        const ctx = { username, session: {}, query: {}, cookies: { get: () => shared.token, set() {} } }
         await middleware(ctx)
         return ctx
     }

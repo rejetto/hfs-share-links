@@ -33,7 +33,7 @@ exports.config = {
         type: 'username',
         multiple: true,
         label: "Show only for",
-        helperText: "Leave empty to allow everyone",
+        helperText: "Leave empty to allow all signed-in accounts",
     },
     links: {
         type: 'array',
@@ -96,17 +96,19 @@ exports.init = api => {
 
     return {
         onDirEntry({ entry, node, ctx }) {
-            try { limitAccess(ctx) }
-            catch { return }
-            const username = api.getCurrentUsername(ctx)
+            const by = allowedCreator(ctx)
+            if (!by) return
             const uri = nodeToLinkUri(node, entry)
-            const count = links.filter(link => link.by === username && link.uri === uri && !isExpired(link)).length
+            const count = links.filter(link => link.uri === uri && link.by === by && !isExpired(link)).length
             if (count)
                 entry.shareLinks = count
         },
         customRest: {
             async link(values, ctx) {
-                limitAccess(ctx)
+                const by = allowedCreator(ctx)
+                if (!by) throw 401
+                // ownership and other server metadata must never come from the request
+                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
                 if (!values.uri)
                     throw "missing uri"
                 // a new link can outlive the current one, so only the creator's independent permissions count
@@ -133,27 +135,31 @@ exports.init = api => {
                 if (_.find(links, { token }))
                     throw "token already exists"
                 token ||= api.misc.randomId(25) // 128 bits of randomness
-                const rec = normalizeLink({ by: api.getCurrentUsername(ctx), creation: new Date, days: 0, ...values, token })
+                const rec = normalizeLink({ by, creation: new Date, days: 0, ...values, token })
                 api.setConfig('links', [...links, rec])
                 return { ...safeLink(rec), ...getPublicUrlParts(rec, ctx, await getBaseUrlOrDefault()) }
             },
             async get_links(filter = {}, ctx) {
-                try { limitAccess(ctx) }
-                catch { return false }
+                const by = allowedCreator(ctx)
+                if (!by) return false
+                if (!_.isPlainObject(filter) || Object.entries(filter).some(([key, value]) =>
+                    !['uri', 'token'].includes(key) || typeof value !== 'string'))
+                    throw 400
                 const baseUrl = await getBaseUrlOrDefault()
                 const includeSharePath = 'uri' in filter
-                filter.by = api.getCurrentUsername(ctx)
                 return {
                     baseUrl,
-                    list: _.filter(links, filter).map(link =>
+                    list: links.filter(link => link.by === by && (!includeSharePath || link.uri === filter.uri)
+                        && (filter.token === undefined || link.token === filter.token)).map(link =>
                         ({ ...safeLink(link), ...getPublicUrlParts(link, ctx, baseUrl, includeSharePath) })),
                 }
             },
             del_link(filter, ctx) {
-                limitAccess(ctx)
-                filter.by = api.getCurrentUsername(ctx)
-                _.remove(links, filter)
-                api.setConfig('links', links)
+                const by = allowedCreator(ctx)
+                if (!by) throw 401
+                if (!_.isPlainObject(filter) || typeof filter.token !== 'string' || !filter.token)
+                    throw 400
+                api.setConfig('links', links.filter(link => link.token !== filter.token || link.by !== by))
             },
             get_sharelink_access({ uri }, ctx) {
                 const access = uri && getAccessForUri(getShareLinkTokens(ctx), normalizeUri(uri))
@@ -215,11 +221,11 @@ exports.init = api => {
         return entry.n.endsWith('/') ? uri : uri.slice(0, -1)
     }
 
-    function limitAccess(ctx) {
+    function allowedCreator(ctx) {
+        const username = api.getCurrentUsername(ctx)
+        if (!username) return
         const limitTo = api.getConfig('onlyFor')
-        if (!limitTo?.length) return
-        if (!api.ctxBelongsTo(ctx, limitTo))
-            throw 401
+        if (!limitTo?.length || api.ctxBelongsTo(ctx, limitTo)) return username
     }
 
     function isExpired(link) {
