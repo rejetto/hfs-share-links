@@ -1,10 +1,11 @@
 exports.description = "Create links to download a file, or access a folder, without login"
-exports.version = 3.22
+exports.version = 3.23
 exports.apiRequired = 12.92 // checkVfsPermission
 exports.repo = "rejetto/hfs-share-links"
 exports.frontend_js = "main.js"
 exports.preview = ["https://github.com/user-attachments/assets/c4904e7a-c6e3-457c-bab7-3d4f8328b3c7", "https://github.com/user-attachments/assets/1a49e538-078c-406c-a38e-6df391c42813"]
 exports.changelog = [
+    { "version": 3.23, "message": "Fix: folder link recipients could extend their access" },
     { "version": 3.22, "message": "Workaround for crash on HFS 3.3.0-3.3.2" },
     { "version": 3.21, "message": "Security: prevent share-links from granting permissions the creator does not have" },
     { "version": 3.2, "message": "support folder links without path" },
@@ -70,7 +71,8 @@ exports.init = api => {
     let links = []
     let folderLinksByToken = new Map()
     const shareLinkCookieRefreshed = Symbol('shareLinkCookieRefreshed')
-    const shareLinkTokens = Symbol('shareLinkTokens')
+    // multiple installed copies must clear the same request tokens during link creation
+    const shareLinkTokens = Symbol.for('rejetto/hfs-share-links:tokens')
     const shareLinkNodeAccess = Symbol('shareLinkNodeAccess')
     api.subscribeConfig('links', v => {
         links = v.map(x => normalizeLink({ ...x, expiration: x.expiration && new Date(x.expiration) })) // conversion is necessary for hfs 0.57.0-rc10
@@ -107,6 +109,8 @@ exports.init = api => {
                 limitAccess(ctx)
                 if (!values.uri)
                     throw "missing uri"
+                // a new link can outlive the current one, so only the creator's independent permissions count
+                delete ctx[shareLinkTokens]
                 const node = await urlToNode(values.uri, ctx)
                 if (!node)
                     throw "bad uri"
