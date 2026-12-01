@@ -43,7 +43,8 @@ exports.config = {
             uri: { $width: 1.5, label: "URI", type: 'vfs_path', $mergeRender: { expiration: {} } },
             token: { required: true, $hideUnder: true },
             expiration: { type: 'date_time', label: "Expiration date", $hideUnder: 'sm', $width: 1, sm: 6,
-                $render: ({ value, row }) => value ? new Date(value).toLocaleString() : `Expires in ${row.days} day(s) after first access`
+                $render: ({ value, row }) => value ? new Date(value).toLocaleString()
+                    : row.daysStartOnAccess ? `Expires in ${row.days} day(s) after first access` : "No expiration"
             },
             days: !values.expiration && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2 },
             daysStartOnAccess: !values.expiration && { $hideUnder: true, type: 'boolean', xs: 7, sm: 5 },
@@ -107,7 +108,7 @@ exports.init = api => {
                 const by = allowedCreator(ctx)
                 if (!by) throw 401
                 // ownership and other server metadata must never come from the request
-                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
+                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
                 if (!values.uri)
                     throw "missing uri"
                 // a new link can outlive the current one, so only the creator's independent permissions count
@@ -121,8 +122,8 @@ exports.init = api => {
                 for (const perm of makeAllowedPerms(values.perms))
                     if (!hasPermission(node, perm, ctx))
                         throw "missing permission"
-                if (!values.expiration)
-                    values.daysStartOnAccess = true
+                // older clients omit this flag when requesting a first-access timer
+                values.daysStartOnAccess = !values.expiration && values.daysStartOnAccess !== false
                 values.deleteFileOnExpiration = !values.isFolder && Boolean(values.deleteFileOnExpiration)
                 if (!values.isFolder)
                     delete values.includePath

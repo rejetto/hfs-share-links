@@ -34,15 +34,17 @@
                                 async onSubmit(ev) {
                                     ev.preventDefault()
                                     const data = new FormData(ev.target)
-                                    const days = Number(data.get('ttl')) / unitFactors[unit]
+                                    const permanent = unit === 'never'
+                                    const days = permanent ? 0 : Number(data.get('ttl')) / unitFactors[unit]
                                     const onAccess = data.get('daysStartOnAccess')
-                                    if (!onAccess && !days)
+                                    if (!permanent && !onAccess && !days)
                                         return HFS.dialogLib.alertDialog(t(`0 {unit} works only when you enable "Time starts from first access"`, { unit: unitLabels[unit] }), 'warning')
                                     const pars = { uri: entry.uri, token: data.get('token') }
                                     Object.assign(pars, isFolder
                                         ? { isFolder, perms: data.getAll('perms'), includePath: Boolean(data.get('includePath')) }
                                         : { dl: Boolean(data.get('forceDownload')), deleteFileOnExpiration: Boolean(data.get('deleteFileOnExpiration')) })
-                                    Object.assign(pars, onAccess ? { days, unit } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
+                                    if (permanent) pars.daysStartOnAccess = false
+                                    else Object.assign(pars, onAccess ? { days, unit } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
                                     HFS.customRestCall('link', pars).then(res => {
                                         close()
                                         const rec = withEntryUri(res)
@@ -53,19 +55,19 @@
                             },
                                 t("Link for "), entry.uri,
                                 h('div', { className: 'field' },
-                                    h('label', {}, t("Time to live")),
+                                    h('label', { style: { marginInlineEnd: '1em' } }, t("Time to live")),
                                     h('input', {
-                                        type: 'number', name: 'ttl', min: 0, step: 0.1, defaultValue: 1,
-                                        style: { width: '5em', marginLeft: '1em', textAlign: 'right' },
+                                        type: 'number', name: 'ttl', hidden: unit === 'never', disabled: unit === 'never', min: 0, step: 0.1, defaultValue: 1,
+                                        style: { width: '5em', textAlign: 'right' },
                                     }),
                                     h('select', {
                                         value: unit,
                                         onChange: ev => setUnit(ev.target.value),
                                         style: { width: 'auto' }
-                                    }, Object.entries(unitLabels).map(([v,label]) => h('option', { key: v, value: v }, label)))
+                                    }, Object.entries(unitLabels).map(([v,label]) => h('option', { key: v, value: v }, label)), h('option', { value: 'never' }, t("no expiration")))
                                 ),
                                 h('label', { className: 'field' },
-                                    h('input', { type: 'checkbox', name: 'daysStartOnAccess', value: 1 }),
+                                    h('input', { type: 'checkbox', name: 'daysStartOnAccess', disabled: unit === 'never', value: 1 }),
                                     t("Time starts from first access"),
                                 ),
                                 isFolder && h('fieldset', { style: { display: 'flex', flexWrap: 'wrap', gap: '1em', padding: '.8em' } },
@@ -96,7 +98,7 @@
                                     t("Force download"),
                                 ),
                                 !isFolder && entry.canDelete() && h('label', { className: 'field' },
-                                    h('input', { type: 'checkbox', name: 'deleteFileOnExpiration', value: 1 }),
+                                    h('input', { type: 'checkbox', name: 'deleteFileOnExpiration', disabled: unit === 'never', value: 1 }),
                                     t("Delete file on expiration"),
                                 ),
                                 h('div', { className: 'field' },
@@ -127,7 +129,8 @@
                                         HFS.hIcon('copy'), ' ' + t("Copy link"),
                                         ' (',
                                         ...x.expiration ? [t("Expires:"), ' ', HFS.misc.formatTimestamp(x.expiration)]
-                                            : [Math.round(x.days * unitFactors[x.unit]), ' ', unitLabels[x.unit], ' ', x.daysStartOnAccess && t("from first access")],
+                                            : x.daysStartOnAccess ? [Math.round(x.days * unitFactors[x.unit]), ' ', unitLabels[x.unit], ' ', t("from first access")]
+                                            : [t("No expiration")],
                                         ')'
                                     ),
                                     h('button', {

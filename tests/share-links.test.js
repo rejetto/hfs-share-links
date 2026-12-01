@@ -55,6 +55,17 @@ test('guests can redeem existing links but only signed-in creators manage links'
     assert.equal(downloads, 2)
 })
 
+test('files and folders can be shared permanently while zero-day links keep their timer', async () => {
+    const state = makePlugin()
+    for (const uri of ['/file.txt', '/Movies/']) {
+        const link = await state.customRest.link({ uri, token: uri, daysStartOnAccess: false }, makeCtx())
+        assert.equal(link.daysStartOnAccess, false)
+        assert.equal(link.expiration, undefined)
+    }
+    const timed = await state.customRest.link({ uri: '/file.txt', days: 0 }, makeCtx())
+    assert.equal(timed.daysStartOnAccess, true)
+})
+
 test('includePath is saved only for folder links', async () => {
     const state = makePlugin()
     const ctx = makeCtx()
