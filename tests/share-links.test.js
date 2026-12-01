@@ -94,6 +94,18 @@ test('includePath is saved only for folder links', async () => {
     assert.equal(state.links.at(-1).includePath, undefined)
 })
 
+test('links created through the API store a URI matching the resolved VFS target', async () => {
+    const state = makePlugin({ urlToNode: async uri => ({ uri, isFolder: !uri.includes('.txt') }) })
+    for (const [uri, expected] of [['/Movies', '/Movies/'], ['/notes.txt/', '/notes.txt'], ['/', '/']]) {
+        await state.customRest.link({ uri, token: uri, daysStartOnAccess: false }, makeCtx())
+        assert.equal(state.links.at(-1).uri, expected)
+        for (const filter of [uri, expected]) {
+            const { list } = await state.customRest.get_links({ uri: filter }, makeCtx())
+            assert.deepEqual(list.map(link => link.token), [uri])
+        }
+    }
+})
+
 test('only the server assigns ownership and creation time, and disk paths are never accepted', async () => {
     const state = makePlugin()
     await state.customRest.link({ uri: '/file.txt', by: 'other', creation: 1, source: '/elsewhere', extra: true }, makeCtx())
@@ -149,8 +161,17 @@ test('Admin initializes the download choice and validates manually entered folde
     assert.equal(typeof fields(row).days.getError(0), 'string')
     assert.equal(fields(row).days.getError(1), false)
     assert.equal(fields({ ...row, uri: '/file.txt' }).days.getError(0), false)
-    for (const [days, available] of [[0, false], [1, true]]) {
-        const state = makePlugin({ links: [{ ...row, days }] })
+    const folder = { ...row, isFolder: false }
+    const file = { ...row, isFolder: true, uri: '/file.txt' }
+    assert.ok(fields(folder).includePath)
+    assert.ok(!fields(file).includePath)
+    assert.match(fields(folder).days.getError(0), /positive duration/)
+    assert.equal(fields(file).days.getError(0), false)
+    const renderExpiration = fields(false).expiration.$render
+    assert.match(renderExpiration({ row: folder }), /Disabled/)
+    assert.doesNotMatch(renderExpiration({ row: file }), /Disabled/)
+    for (const [target, days, available] of [[row, 1, true], [folder, 0, false], [folder, 1, true]]) {
+        const state = makePlugin({ links: [{ ...target, days }] })
         const ctx = makeCtx({ path: '/f/', query: { sharelink: 'admin' } })
         assert.equal(await state.customRest.get_sharelink_access({ uri: '/f/' }, ctx), available)
     }
@@ -324,7 +345,8 @@ function makeFileDownload(days = 0, mode = { downloadMustFinish: true }) {
 test('expiration deletes only the current VFS file with live issuer permission or explicit Admin authority', async () => {
     const links = [
         { by: 'u', uri: '/current.txt' }, { by: 'u', uri: '/denied.txt' }, { by: 'disabled', uri: '/disabled.txt' },
-        { by: 'removed', uri: '/removed.txt' }, { by: null, uri: '/admin.txt' },
+        { by: 'removed', uri: '/removed.txt' }, { by: null, uri: '/admin.txt', isFolder: true },
+        { by: null, uri: '/edited-folder/', isFolder: false },
         { by: '', uri: '/guest.txt' }, { uri: '/legacy.txt' }, { by: 'u', uri: '/gone.txt' }, { by: null, uri: '/now-folder' },
     ].map(link => ({ ...link, token: link.uri, expiration: new Date(1), deleteFileOnExpiration: true, source: '/old/source' }))
     const removed = []

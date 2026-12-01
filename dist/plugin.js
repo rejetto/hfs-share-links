@@ -45,18 +45,18 @@ exports.config = () => ({
             token: { required: true, $hideUnder: true },
             expiration: { type: 'date_time', label: "Expiration date", $hideUnder: 'sm', $width: 1, sm: 6,
                 $render: ({ value, row }) => value ? new Date(value).toLocaleString()
-                    : row.daysStartOnAccess && (row.isFolder ?? row.uri?.endsWith('/')) && !(row.days > 0) ? "Disabled: set a positive duration"
+                    : row.daysStartOnAccess && row.uri?.endsWith('/') && !(row.days > 0) ? "Disabled: set a positive duration"
                     : row.daysStartOnAccess ? `Expires in ${row.days} day(s) after first access` : "No expiration"
             },
             days: !values.expiration && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2,
-                getError: value => values.daysStartOnAccess && (values.isFolder ?? values.uri?.endsWith('/')) && !(value > 0)
+                getError: value => values.daysStartOnAccess && values.uri?.endsWith('/') && !(value > 0)
                     && "Folder links need a positive duration from first access",
             },
             daysStartOnAccess: !values.expiration && { $hideUnder: true, type: 'boolean', xs: 7, sm: 5 },
             // Admin calls fields(false) to seed new rows, before any first-access option is selected
             downloadMustFinish: (!values || values.daysStartOnAccess && !values.expiration) && { type: 'boolean', label: "Start timer when the download finishes", defaultValue: true, $hideUnder: true, sm: 6 },
             deleteFileOnExpiration: { type: 'boolean', defaultValue: false, sm: 5 },
-            includePath: Boolean(values.isFolder ?? values.uri?.endsWith('/')) && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },
+            includePath: Boolean(values.uri?.endsWith('/')) && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },
             creation: { $hideUnder: 900, disabled: true, placeholder: "unknown", xs: 6, sm: 4, $mergeRender: { by: {} },
                 type: (!values || values.creation) && 'date_time', }, // no type to show placeholder (values is false for table, not form)
             // HFS calls fields(false) for add defaults; editing a legacy row must preserve its unknown owner
@@ -142,6 +142,8 @@ exports.init = api => {
                 if (!node)
                     throw "bad uri"
                 values.isFolder = nodeIsFolder(node)
+                // the URI's trailing slash identifies folders in saved links and in the Admin picker
+                values.uri = values.uri.replace(/\/+$/, '') + (values.isFolder ? '/' : '')
                 const allowed = makeAllowedPerms(values.perms)
                 if (!values.isFolder || !allowed.size) allowed.add('can_read')
                 for (const perm of allowed) {
@@ -179,9 +181,10 @@ exports.init = api => {
                     throw 400
                 const baseUrl = await getBaseUrlOrDefault()
                 const includeSharePath = 'uri' in filter
+                const path = filter.uri?.replace(/\/+$/, '')
                 return {
                     baseUrl,
-                    list: links.filter(link => link.by === by && (!includeSharePath || link.uri === filter.uri)
+                    list: links.filter(link => link.by === by && (!includeSharePath || link.uri === path || link.uri === path + '/')
                         && (filter.token === undefined || link.token === filter.token)).map(link =>
                         ({ ...safeLink(link), ...getPublicUrlParts(link, ctx, baseUrl, includeSharePath) })),
                 }
@@ -219,7 +222,7 @@ exports.init = api => {
             if (!link) return
             if (isExpired(link))
                 return void purgeExpiredLinks()
-            if (link.uri.endsWith('/')) {
+            if (link.isFolder) {
                 const access = getFolderLinkAccess(queryToken)
                 if (!access) return
                 setShareLinkCookie(ctx, queryToken)
@@ -283,8 +286,8 @@ exports.init = api => {
     }
 
     function normalizeLink(link) {
-        // the Admin URI picker marks folders with a trailing slash but does not store isFolder
-        if (link.isFolder === undefined && link.uri?.endsWith('/')) link.isFolder = true
+        // editing the URI in Admin leaves the previous target's isFolder value on the row
+        link.isFolder = link.uri?.endsWith('/')
         if (link.expiration) return link
         if (link.unit === 'd' || link.unit === 'h' || link.unit === 'm') return link
         return { ...link, unit: 'd' }
@@ -484,7 +487,7 @@ exports.init = api => {
     }
 
     async function deleteLinkedFileOnExpiration(link) {
-        if (!link.deleteFileOnExpiration || link.isFolder || link.uri.endsWith('/')) return
+        if (!link.deleteFileOnExpiration || link.isFolder) return
         try {
             const issuer = getIssuerContext(link.by)
             // only an explicit Admin link can schedule deletion without an accountable issuer
