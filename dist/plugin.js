@@ -28,7 +28,8 @@ exports.changelog = [
     { "version": 1.3, "message": "customizable token" },
     { "version": 1.31, "message": "fix: bad link in case of spaces in the token" }
 ]
-exports.config = {
+// older Admin versions read Add defaults before decoding a nested field builder sent as a string
+exports.config = () => ({
     onlyFor: {
         type: 'username',
         multiple: true,
@@ -52,11 +53,16 @@ exports.config = {
             includePath: !!values.isFolder && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },
             creation: { $hideUnder: 900, disabled: true, placeholder: "unknown", xs: 6, sm: 4, $mergeRender: { by: {} },
                 type: (!values || values.creation) && 'date_time', }, // no type to show placeholder (values is false for table, not form)
-            by: { $hideUnder: true, disabled: true, placeholder: "unknown", xs: 6, sm: 4, $render: ({ value }) => value && ("by " + value) },
+            // HFS calls fields(false) for add defaults; editing a legacy row must preserve its unknown owner
+            by: { $hideUnder: true, disabled: true, defaultValue: values === false ? null : undefined,
+                placeholder: values.by === null ? "Admin" : "unknown", xs: 6, sm: 4,
+                $render: ({ value }) => value === null ? "by Admin" : value && ("by " + value) },
             perms: { type: 'multiselect', options: ['list','read','upload','delete'], sm: 4 },
         })
     },
-}
+})
+// HFS reads defaults on the server directly from the config's properties
+Object.assign(exports.config, exports.config())
 exports.configDialog = {
     maxWidth: 1000
 }

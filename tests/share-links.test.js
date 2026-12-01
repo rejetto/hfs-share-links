@@ -38,6 +38,21 @@ test('listing and deleting links always enforce ownership', async () => {
     assert.deepEqual(state.links.map(x => x.token), ['theirs'])
 })
 
+test('HFS 0.57.16 Admin seeds new links with their defaults and preserves unknown legacy owners', () => {
+    const config = typeof plugin.config === 'function'
+        ? (0, eval)('(' + String(plugin.config) + ')')({})
+        : JSON.parse(JSON.stringify(plugin.config, (_key, value) => typeof value === 'function' ? String(value) : value))
+    const { fields } = config.links
+    // this Admin reads valuesForAdd before evaluating any nested field builder serialized as a string
+    const initial = typeof fields === 'function' ? fields(false) : fields
+    const defaults = Object.fromEntries(Object.entries(initial).map(([key, field]) => [key, field.defaultValue]))
+    assert.equal(defaults.by, null)
+    assert.equal(defaults.days, 1)
+    assert.deepEqual(plugin.config.links.defaultValue, [])
+    for (const owner of [{}, { by: '' }, { by: 'u' }, { by: null }])
+        assert.equal(fields(owner).by.defaultValue, undefined)
+})
+
 test('guests can redeem existing links but only signed-in creators manage links', async () => {
     const links = [{ token: 'legacy', by: '', uri: '/f' }, { token: 'old', uri: '/g' }]
     let downloads = 0
