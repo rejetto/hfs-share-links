@@ -41,6 +41,56 @@ test('another loaded copy cannot supply permissions for link creation', async ()
     await assert.rejects(issuer.customRest.link({ uri: '/Movies/' }, ctx), /missing permission/)
 })
 
+test('folder links follow the live issuer permissions on each target', async () => {
+    const link = { token: 'folder', by: 'member', uri: '/Movies/', isFolder: true, perms: ['read', 'list'] }
+    const { visit, nodes, hasPermission, accounts, customRest } = makePlugin([], [], [link])
+    const ctx = await visit()
+    const child = nodes['/Movies/clip.txt']
+    const issuer = accounts.get('member')
+    child.can_read = ['member']
+    child.can_see = false
+    assert.ok(hasPermission(child, 'can_read', ctx))
+    assert.equal(hasPermission(child, 'can_see', ctx), false)
+    child.can_read = ['finance']
+    assert.equal(hasPermission(child, 'can_read', ctx), false)
+    child.can_read = ['member']
+    issuer.disabled = true
+    assert.equal(hasPermission(child, 'can_read', ctx), false)
+    accounts.delete('member')
+    assert.equal(hasPermission(child, 'can_read', ctx), false)
+    issuer.disabled = false
+    accounts.set('member', issuer)
+    assert.ok(hasPermission(child, 'can_read', ctx))
+    issuer.disabled = true
+    assert.equal(await customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), false)
+})
+
+test('admin and unattributed legacy folder links retain recorded permissions', async () => {
+    for (const by of [null, '', undefined]) {
+        const link = { token: 'folder', by, uri: '/Movies/', isFolder: true, perms: ['upload'] }
+        const { visit, nodes, hasPermission, customRest } = makePlugin([], [], [link])
+        const ctx = await visit()
+        const folder = nodes['/Movies/']
+        folder.can_upload = false
+        assert.ok(hasPermission(folder, 'can_upload', ctx))
+        assert.equal(await customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), true)
+        assert.equal(hasPermission(folder, 'can_read', ctx), false)
+    }
+})
+
+test('an upload-only folder can be shared by someone with only upload permission', async () => {
+    const { customRest, savedLinks } = makePlugin(['can_upload'])
+    await customRest.link({ uri: '/Movies/', perms: ['upload'] }, { username: 'member' })
+    assert.deepEqual(savedLinks.at(-1).perms, ['upload'])
+})
+
+test('delete-only links can share deletable children of a protected VFS folder', async () => {
+    const { customRest, nodes, savedLinks } = makePlugin(['can_delete'])
+    nodes['/Movies/'].original = {}
+    await customRest.link({ uri: '/Movies/', perms: ['delete'] }, { username: 'member' })
+    assert.deepEqual(savedLinks.at(-1).perms, ['delete'])
+})
+
 test('folder names containing percent escapes and reserved characters stay distinct', async () => {
     const links = [{ token: 'hash', uri: '/%23/', isFolder: true, perms: ['read'] }]
     const { visit, nodes, hasPermission } = makePlugin([], [], links)
@@ -58,7 +108,7 @@ test('the most recently opened link determines permissions for the same folder',
     assert.equal(hasPermission(node, 'can_read', ctx), false)
     assert.ok(hasPermission(node, 'can_list', ctx))
     assert.equal(hasPermission(node, 'can_delete', ctx), false)
-    assert.equal(customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), true)
+    assert.equal(await customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), true)
 })
 
 test('the last-opened folder link also wins across two active plugin copies', async () => {
@@ -80,17 +130,23 @@ function makePlugin(directPermissions, listeners = [], links) {
     const shared = { token: 'folder', uri: '/Movies/', isFolder: true, perms: ['read', 'list', 'delete'] }
     links ??= [shared]
     const savedLinks = []
+    const accounts = new Map([['member', { username: 'member' }]])
     const { customRest, middleware } = plugin.init({
         _: {
+            isEqual: require('node:util').isDeepStrictEqual,
             find: (arr, pred) => arr.find(x => Object.entries(pred).every(([k, v]) => x[k] === v)),
             pick: (obj, keys) => Object.fromEntries(keys.filter(k => k in obj).map(k => [k, obj[k]])),
         },
         require(id) {
             if (id === './listen') return { getBaseUrlOrDefault: async () => 'http://localhost' }
+            if (id === './perm') return {
+                accountCanLogin: account => !account.disabled,
+            }
             if (id === './roots') return { roots: { compiled: () => () => undefined } }
             if (id === './vfs') return {
                 urlToNode: async uri => nodes[uri],
                 hasPermission,
+                applyParentToChild: async (child, parent) => ({ ...child, parent }),
                 getNodeName: node => node.name,
                 normalizeFilename: String,
                 nodeIsFolder: node => node === folder,
@@ -109,17 +165,22 @@ function makePlugin(directPermissions, listeners = [], links) {
             emit(name, ...args) { return listeners[name]?.map(cb => cb(...args)).filter(x => x !== undefined) },
         },
         getConfig() {},
+        getAccount: name => accounts.get(name),
         getCurrentUsername: ctx => ctx.username || '',
-        setConfig(_name, links) { savedLinks.push(links.at(-1)) },
+        setConfig(name, links) { if (name === 'links') savedLinks.push(links.at(-1)) },
         misc: { randomId: () => 'token' },
         log() {},
     })
 
-    return { customRest, middleware, hasPermission, nodes, savedLinks, visit }
+    return { customRest, middleware, hasPermission, nodes, savedLinks, accounts, visit }
 
     function hasPermission(node, perm, ctx) {
-        const statuses = listeners.map(check => check({ node, perm, ctx })).filter(code => code !== undefined)
-        return statuses.length ? Math.max(...statuses) === 0 : directPermissions.includes(perm)
+        if (perm === 'can_delete' && node.original) return false
+        const who = node[perm] ?? true
+        const statuses = listeners.map(check => check({ node, perm, who, ctx })).filter(code => code !== undefined)
+        if (statuses.length) return Math.max(...statuses) === 0
+        if (ctx.state?.account) return who === true || Array.isArray(who) && who.includes(ctx.state.account.username)
+        return directPermissions.includes(perm)
     }
 
     async function visit(username = 'member') {

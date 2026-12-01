@@ -71,7 +71,8 @@ exports.configDialog = {
 exports.init = api => {
     const { getBaseUrlOrDefault } = api.require('./listen')
     const { roots } = api.require('./roots')
-    const { urlToNode, hasPermission, getNodeName, normalizeFilename, nodeIsFolder } = api.require('./vfs')
+    const { urlToNode, hasPermission, getNodeName, normalizeFilename, nodeIsFolder, applyParentToChild } = api.require('./vfs')
+    const { accountCanLogin } = api.require('./perm')
     const { serveFileNode } = api.require('./serveFile')
     const fs = api.require('fs/promises')
     const { _ } = api
@@ -134,12 +135,15 @@ exports.init = api => {
                 const node = await urlToNode(values.uri, ctx)
                 if (!node)
                     throw "bad uri"
-                if (!hasPermission(node, 'can_read', ctx))
-                    throw "missing permission"
                 values.isFolder = nodeIsFolder(node)
-                for (const perm of makeAllowedPerms(values.perms))
-                    if (!hasPermission(node, perm, ctx))
-                        throw "missing permission"
+                const allowed = makeAllowedPerms(values.perms)
+                if (!values.isFolder || !allowed.size) allowed.add('can_read')
+                for (const perm of allowed) {
+                    if (hasPermission(node, perm, ctx)) continue
+                    if (perm === 'can_delete' && values.isFolder
+                        && hasPermission(await childForDeletePermission(node), perm, ctx)) continue
+                    throw "missing permission"
+                }
                 // older clients omit this flag when requesting a first-access timer
                 values.daysStartOnAccess = !values.expiration && values.daysStartOnAccess !== false
                 if (values.daysStartOnAccess) values.startAtDownload = values.startAtDownload === true
@@ -180,8 +184,16 @@ exports.init = api => {
                     throw 400
                 api.setConfig('links', links.filter(link => link.token !== filter.token || link.by !== by))
             },
-            get_sharelink_access({ uri }, ctx) {
-                const access = uri && getAccessForUri(getShareLinkTokens(ctx), normalizeUri(uri), 'can_list')
+            async get_sharelink_access({ uri }, ctx) {
+                const tokens = getShareLinkTokens(ctx)
+                if (!uri || !tokens.length) return false
+                const node = await urlToNode(uri, ctx)
+                if (!node) return false
+                let access = getAccessForNode(ctx, node, undefined, tokens)
+                if (!access && nodeIsFolder(node) && tokens.some(t => getFolderLinkAccess(t)?.perms.has('can_delete'))) {
+                    const child = await childForDeletePermission(node)
+                    access = getAccessForNode(ctx, child, 'can_delete', tokens)
+                }
                 if (!access) return false
                 setShareLinkCookie(ctx, access.link.token)
                 return true
@@ -209,8 +221,12 @@ exports.init = api => {
             }
             ctx.stop()
             timers.trackDownload(link, ctx)
-            const node = await urlToNode(link.uri)
+            const node = await urlToNode(link.uri, ctx)
             if (!node) return
+            if (nodeIsFolder(node) || !issuerHasPermission(link, node, 'can_read')) {
+                ctx.status = 403
+                return
+            }
             await serveFileNode(ctx, node)
             ctx.logExtra(null, { URI: link.uri })
             if (ctx.state.fileSource === node.source) timers.download(link, ctx)
@@ -274,20 +290,40 @@ exports.init = api => {
         return access
     }
 
-    function getAccessForUri(tokens, normalizedUri, perm) {
+    function getAccessForNode(ctx, node, perm, tokens = ctx[shareLinkTokens]) {
+        if (!tokens?.length) return
+        const normalizedUri = pathForNode(ctx, node)
         for (const token of tokens) {
             const access = getFolderLinkAccess(token)
-            if (access?.perms.has(perm) && isLinkForNormalizedUri(access, normalizedUri))
-                return access
+            if (!access || !isLinkForNormalizedUri(access, normalizedUri)) continue
+            if (perm) {
+                if (access.perms.has(perm) && issuerHasPermission(access.link, node, perm)) return access
+            }
+            // a heartbeat keeps upload-only and other non-listing links alive too
+            else if ([...access.perms].some(p => issuerHasPermission(access.link, node, p))) return access
         }
     }
 
-    function getAccessForNode(ctx, node, perm) {
-        if (!ctx[shareLinkTokens]?.length) return
+    function childForDeletePermission(folder) {
+        // use the same disk-child probe as HFS's can_delete_children flag on folder listings
+        return applyParentToChild({ source: 'dummy-file', original: undefined }, folder)
+    }
+
+    function issuerHasPermission(link, node, perm) {
+        // Admin links and old links with no attributable issuer retain their recorded grants
+        if (link.by == null || link.by === '') return true
+        const account = typeof link.by === 'string' && api.getAccount(link.by)
+        if (!account || !accountCanLogin(account)) return false
+        // a recipient's tokens, session and localhost privileges cannot authorize the issuer
+        const issuerCtx = { state: { account }, ip: '', ips: [], query: {}, cookies: { get() {} }, get: () => '' }
+        return hasPermission(node, perm, issuerCtx)
+    }
+
+    function pathForNode(ctx, node) {
         // each permission may come from a different live link for the same node
         const paths = ctx[shareLinkNodePaths] ||= new WeakMap()
         if (!paths.has(node)) paths.set(node, normalizeUri(nodeToUrl(node)))
-        return getAccessForUri(ctx[shareLinkTokens], paths.get(node), perm)
+        return paths.get(node)
     }
 
     function makeFolderLinkAccess(link) {

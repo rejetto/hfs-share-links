@@ -147,6 +147,20 @@ test('only a completed file download consumes a first-access link', async () => 
     }
 })
 
+test('a direct file share follows loss and restoration of issuer access', async () => {
+    const { state, request } = makeFileDownload(1)
+    state.accounts.get('u').disabled = true
+    const denied = request()
+    await state.middleware(denied.ctx)
+    assert.equal(denied.ctx.status, 403)
+    assert.equal(denied.ctx.state.fileSource, undefined)
+    state.accounts.get('u').disabled = false
+    const allowed = request()
+    await state.middleware(allowed.ctx)
+    assert.equal(allowed.ctx.state.fileSource, '/tmp/source')
+    await allowed.finish()
+})
+
 test('a late download completion leaves a reissued token alone', async () => {
     const { state, request } = makeFileDownload()
     const { ctx, finish } = request()
@@ -324,12 +338,13 @@ test('existing folder links copy the saved short-url preference', async () => {
 })
 
 function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {} } = {}) {
-    const state = { links: links.slice() }
+    const state = { links: links.slice(), events: {}, accounts: new Map([['u', { username: 'u' }]]) }
     let updateLinks
     const ret = plugin.init({
         _: makeLodash(),
         require(id) {
             if (id === './listen') return { getBaseUrlOrDefault: async () => baseUrl }
+            if (id === './perm') return { accountCanLogin: account => !account.disabled }
             if (id === './roots') return { roots: { compiled: () => host => roots[host] } }
             if (id === './vfs') return {
                 urlToNode: async uri => ({ uri, source: '/tmp/source', isFolder: uri.endsWith('/') }),
@@ -350,9 +365,11 @@ function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serv
         getConfig(name) {
             return name === 'onlyFor' ? ['u'] : undefined
         },
+        getAccount: name => state.accounts.get(name),
         ctxBelongsTo: () => true,
         getCurrentUsername: ctx => ctx.username ?? 'u',
         setConfig(name, value) {
+            if (name !== 'links') return
             state.links = value
             updateLinks(value)
         },
