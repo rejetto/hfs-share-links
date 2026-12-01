@@ -49,6 +49,7 @@ exports.config = () => ({
             },
             days: !values.expiration && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2 },
             daysStartOnAccess: !values.expiration && { $hideUnder: true, type: 'boolean', xs: 7, sm: 5 },
+            startAtDownload: !!values.daysStartOnAccess && !values.expiration && { type: 'boolean', label: "Start timer when download begins", sm: 6 },
             deleteFileOnExpiration: { type: 'boolean', defaultValue: false, sm: 5 },
             includePath: !!values.isFolder && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },
             creation: { $hideUnder: 900, disabled: true, placeholder: "unknown", xs: 6, sm: 4, $mergeRender: { by: {} },
@@ -77,12 +78,19 @@ exports.init = api => {
     // keep in memory
     let links = []
     let folderLinksByToken = new Map()
+    const timers = require('./linkTimers')(startTimer, deleteLinkedFileOnExpiration, api.log)
     const shareLinkCookieRefreshed = Symbol('shareLinkCookieRefreshed')
     // multiple installed copies must clear the same request tokens during link creation
     const shareLinkTokens = Symbol.for('rejetto/hfs-share-links:tokens')
     const shareLinkNodePaths = Symbol('shareLinkNodePaths')
     api.subscribeConfig('links', v => {
-        links = v.map(x => normalizeLink({ ...x, expiration: x.expiration && new Date(x.expiration) })) // conversion is necessary for hfs 0.57.0-rc10
+        const previous = new Map(links.map(link => [link.token, link]))
+        links = v.map(x => {
+            const link = normalizeLink({ ...x, expiration: x.expiration && new Date(x.expiration) })
+            const old = previous.get(link.token)
+            // a download may finish after an unrelated config edit or after its token was reissued
+            return old && _.isEqual(old, link) ? old : link
+        })
         // checkVfsPermission runs once per permission check, so keep stable matching data out of its hot path
         folderLinksByToken = new Map(links.filter(x => x.isFolder).map(link => [link.token, makeFolderLinkAccess(link)]))
     })
@@ -101,6 +109,10 @@ exports.init = api => {
     })
 
     return {
+        unload() {
+            // an old response can finish after a replacement plugin has loaded new configuration
+            links = []
+        },
         onDirEntry({ entry, node, ctx }) {
             const by = allowedCreator(ctx)
             if (!by) return
@@ -114,7 +126,7 @@ exports.init = api => {
                 const by = allowedCreator(ctx)
                 if (!by) throw 401
                 // ownership and other server metadata must never come from the request
-                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
+                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'startAtDownload', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
                 if (!values.uri)
                     throw "missing uri"
                 // a new link can outlive the current one, so only the creator's independent permissions count
@@ -130,6 +142,7 @@ exports.init = api => {
                         throw "missing permission"
                 // older clients omit this flag when requesting a first-access timer
                 values.daysStartOnAccess = !values.expiration && values.daysStartOnAccess !== false
+                if (values.daysStartOnAccess) values.startAtDownload = values.startAtDownload === true
                 values.deleteFileOnExpiration = !values.isFolder && Boolean(values.deleteFileOnExpiration)
                 if (!values.isFolder)
                     delete values.includePath
@@ -195,21 +208,25 @@ exports.init = api => {
                 return
             }
             ctx.stop()
+            timers.trackDownload(link, ctx)
             const node = await urlToNode(link.uri)
             if (!node) return
             await serveFileNode(ctx, node)
             ctx.logExtra(null, { URI: link.uri })
-            if (!link.daysStartOnAccess || link.expiration) return
-            if (link.days) {
-                link.expiration = new Date(Date.now() + link.days * 86400_000)
-                links = links.slice()
-            }
-            else {
-                links = _.without(links, link)
-                deleteLinkedFileOnExpiration(link)
-            }
-            api.setConfig('links', links)
+            if (ctx.state.fileSource === node.source) timers.download(link, ctx)
         },
+    }
+
+    function startTimer(link) {
+        if (!link.daysStartOnAccess || link.expiration || !links.includes(link)) return
+        if (link.days) {
+            const expiration = new Date(Date.now() + link.days * 86400_000)
+            api.setConfig('links', links.map(x => x === link ? { ...link, expiration } : x))
+        }
+        else {
+            api.setConfig('links', links.filter(x => x !== link))
+            timers.deleteWhenIdle(link)
+        }
     }
 
     function nodeToUrl(n) {
@@ -347,7 +364,7 @@ exports.init = api => {
     }
 
     function safeLink(link) {
-        const ret = _.pick(link, ['token', 'expiration', 'days', 'daysStartOnAccess', 'unit', 'dl', 'includePath'])
+        const ret = _.pick(link, ['token', 'expiration', 'days', 'daysStartOnAccess', 'startAtDownload', 'unit', 'dl', 'includePath'])
         return ret
     }
 
@@ -399,7 +416,7 @@ exports.init = api => {
         if (!expired.length) return
         links = active
         api.setConfig('links', links)
-        expired.forEach(deleteLinkedFileOnExpiration)
+        expired.forEach(timers.deleteWhenIdle)
     }
 
     async function deleteLinkedFileOnExpiration(link) {

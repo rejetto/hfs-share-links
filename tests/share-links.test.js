@@ -129,6 +129,141 @@ test('folder links already on the target path do not redirect', async () => {
     assert.deepEqual(ctx.redirects, [])
 })
 
+test('only a completed file download consumes a first-access link', async () => {
+    for (const [method, status, finished, ended, lastByte, consumed] of [
+        ['GET', 403, true, true, true, false],
+        ['HEAD', 200, true, false, true, false],
+        ['GET', 200, false, false, true, false],
+        ['GET', 206, true, true, false, false],
+        ['GET', 200, true, true, true, true],
+        ['GET', 206, true, true, true, true],
+    ]) {
+        const { state, request } = makeFileDownload()
+        const { ctx, finish } = request({ method, status, finished, ended, lastByte })
+        await state.middleware(ctx)
+        assert.equal(state.links.length, 1)
+        await finish()
+        assert.equal(state.links.length, consumed ? 0 : 1)
+    }
+})
+
+test('a late download completion leaves a reissued token alone', async () => {
+    const { state, request } = makeFileDownload()
+    const { ctx, finish } = request()
+    await state.middleware(ctx)
+    state.customRest.del_link({ token: 'file' }, makeCtx())
+    await state.customRest.link({ uri: '/new', token: 'file', days: 1 }, makeCtx())
+    await finish()
+    assert.equal(state.links[0].uri, '/new')
+    assert.equal(state.links[0].expiration, undefined)
+})
+
+test('a zero-duration link accepts parallel downloads until the configured trigger', async () => {
+    const { state, request } = makeFileDownload()
+    const first = request()
+    const second = request()
+    await Promise.all([state.middleware(first.ctx), state.middleware(second.ctx)])
+    assert.equal(first.ctx.state.fileSource, '/tmp/source')
+    assert.equal(second.ctx.state.fileSource, '/tmp/source')
+    await second.finish()
+    assert.equal(state.links.length, 0)
+    const late = request()
+    await state.middleware(late.ctx)
+    assert.equal(late.ctx.state.fileSource, undefined)
+    await first.finish()
+})
+
+test('a concurrent expiration lets an admitted download finish preparing its response', async () => {
+    const { request } = makeFileDownload()
+    const first = request()
+    const second = request()
+    let admit, resume
+    const admitted = new Promise(resolve => { admit = resolve })
+    const pending = new Promise(resolve => { resume = resolve })
+    const state = makePlugin({
+        links: [{ token: 'file', uri: '/file.txt', by: 'u', daysStartOnAccess: true, downloadMustFinish: true, days: 0 }],
+        async serveFileNode(ctx, node) {
+            if (ctx === first.ctx) {
+                admit()
+                await pending
+            }
+            ctx.state.fileSource = node.source
+        },
+    })
+    const preparing = state.middleware(first.ctx)
+    await admitted
+    await state.middleware(second.ctx)
+    await second.finish()
+    assert.equal(state.links.length, 0)
+    resume()
+    await preparing
+    assert.equal(first.ctx.status, 200)
+    await first.finish()
+})
+
+test('the first completed final range starts the timer despite an unrelated config edit', async () => {
+    const { state, request } = makeFileDownload(1)
+    const partial = request({ status: 206, lastByte: false })
+    await state.middleware(partial.ctx)
+    await partial.finish()
+    assert.equal(state.links[0].expiration, undefined)
+    const resumed = request({ status: 206, lastByte: true })
+    await state.middleware(resumed.ctx)
+    await state.customRest.link({ uri: '/other', token: 'other' }, makeCtx())
+    await resumed.finish()
+    assert.ok(state.links[0].expiration > Date.now())
+    assert.equal(state.links[1].token, 'other')
+})
+
+test('legacy links and explicit start-at-download links start on accepted GET, including partial reads', async () => {
+    for (const options of [{}, { startAtDownload: true }]) {
+        const { state, request } = makeFileDownload(1, options)
+        const head = request({ method: 'HEAD' })
+        await state.middleware(head.ctx)
+        const rewrittenHead = request()
+        rewrittenHead.ctx.res._hasBody = false
+        await state.middleware(rewrittenHead.ctx)
+        assert.equal(state.links[0].expiration, undefined)
+        const accepted = request({ status: 206, lastByte: false, finished: false, ended: false })
+        await state.middleware(accepted.ctx)
+        assert.ok(state.links[0].expiration > Date.now())
+        await accepted.finish()
+    }
+})
+
+test('new first-access downloads default to completion', async () => {
+    const state = makePlugin()
+    await state.customRest.link({ uri: '/file.txt', days: 1 }, makeCtx())
+    assert.equal(state.links[0].startAtDownload, false)
+})
+
+test('a stopped plugin cannot consume a link after a download finishes', async () => {
+    const { state, request } = makeFileDownload()
+    const { ctx, finish } = request()
+    await state.middleware(ctx)
+    state.unload()
+    await finish()
+    assert.equal(state.links.length, 1)
+})
+
+function makeFileDownload(days = 0, mode = { startAtDownload: false }) {
+    const state = makePlugin({
+        links: [{ token: 'file', uri: '/file.txt', by: 'u', daysStartOnAccess: true, days, ...mode }],
+        serveFileNode(ctx, node) { ctx.state.fileSource = node.source },
+    })
+    return { state, request }
+
+    function request({ method = 'GET', status = 200, finished = true, ended = true, lastByte = true } = {}) {
+        const ctx = makeCtx({ query: { sharelink: 'file' } })
+        Object.assign(ctx, { method, status, res: { writableFinished: finished, destroy() { this.destroyed = true } },
+            body: { readableEnded: ended } })
+        let complete
+        ctx.state.completed = new Promise(resolve => { complete = resolve })
+        ctx.state.includesLastByte = lastByte
+        return { ctx, async finish() { complete(); await new Promise(resolve => setImmediate(resolve)) } }
+    }
+}
+
 test('existing folder links copy the saved short-url preference', async () => {
     let fileMenu
     let copied
@@ -245,6 +380,7 @@ function makeCtx({ url = 'http://localhost/', path = '/', query = {}, root, revP
 
 function makeLodash() {
     return {
+        isEqual: require('node:util').isDeepStrictEqual,
         isPlainObject: obj => Boolean(obj && Object.getPrototypeOf(obj) === Object.prototype),
         find: (arr, pred) => arr.find(matches(pred)),
         filter: (arr, pred) => arr.filter(matches(pred)),

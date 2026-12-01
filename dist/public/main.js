@@ -28,6 +28,7 @@
                     Content() {
                         const [list, setList] = HFS.React.useState(ofThisFile)
                         const [unit, setUnit] = HFS.React.useState('d')
+                        const [firstAccess, setFirstAccess] = HFS.React.useState(false)
                         return h('div', {},
                             h('form', {
                                 style: { display: 'flex', flexDirection: 'column', gap: '1em' },
@@ -44,7 +45,7 @@
                                         ? { isFolder, perms: data.getAll('perms'), includePath: Boolean(data.get('includePath')) }
                                         : { dl: Boolean(data.get('forceDownload')), deleteFileOnExpiration: Boolean(data.get('deleteFileOnExpiration')) })
                                     if (permanent) pars.daysStartOnAccess = false
-                                    else Object.assign(pars, onAccess ? { days, unit } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
+                                    else Object.assign(pars, onAccess ? { days, unit, startAtDownload: Boolean(data.get('startAtDownload')) } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
                                     HFS.customRestCall('link', pars).then(res => {
                                         close()
                                         const rec = withEntryUri(res)
@@ -67,8 +68,13 @@
                                     }, Object.entries(unitLabels).map(([v,label]) => h('option', { key: v, value: v }, label)), h('option', { value: 'never' }, t("no expiration")))
                                 ),
                                 h('label', { className: 'field' },
-                                    h('input', { type: 'checkbox', name: 'daysStartOnAccess', disabled: unit === 'never', value: 1 }),
+                                    h('input', { type: 'checkbox', name: 'daysStartOnAccess', checked: firstAccess, onChange: ev => setFirstAccess(ev.target.checked), disabled: unit === 'never', value: 1 }),
                                     t("Time starts from first access"),
+                                ),
+                                firstAccess && unit !== 'never' && h('label', { className: 'field' },
+                                    h('input', { type: 'checkbox', name: 'startAtDownload', value: 1 }),
+                                    t("Start timer when download begins"),
+                                    h('small', {}, t(" Otherwise, a completed download or resume reaching the last byte starts the timer. Interrupted downloads can be retried.")),
                                 ),
                                 isFolder && h('fieldset', { style: { display: 'flex', flexWrap: 'wrap', gap: '1em', padding: '.8em' } },
                                     h('legend', {}, t("Permissions")),
