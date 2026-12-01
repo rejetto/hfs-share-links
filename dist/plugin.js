@@ -152,8 +152,6 @@ exports.init = api => {
                     delete values.includePath
                 if (values.deleteFileOnExpiration && !hasPermission(node, 'can_delete', ctx))
                     throw "missing permission"
-                if (!values.isFolder)
-                    values.source = node.source
                 let {token} = values
                 if (_.find(links, { token }))
                     throw "token already exists"
@@ -312,11 +310,21 @@ exports.init = api => {
     function issuerHasPermission(link, node, perm) {
         // Admin links and old links with no attributable issuer retain their recorded grants
         if (link.by == null || link.by === '') return true
-        const account = typeof link.by === 'string' && api.getAccount(link.by)
-        if (!account || !accountCanLogin(account)) return false
+        const issuer = getIssuerContext(link.by)
+        if (!issuer) return false
+        try { return hasPermission(node, perm, issuer) }
+        catch (error) {
+            // permission listeners that require a live client cannot authorize an offline issuer
+            api.log("Cannot check share-link creator permission: " + error)
+            return false
+        }
+    }
+
+    function getIssuerContext(username) {
+        const account = typeof username === 'string' && api.getAccount(username)
+        if (!account || !accountCanLogin(account)) return
         // a recipient's tokens, session and localhost privileges cannot authorize the issuer
-        const issuerCtx = { state: { account }, ip: '', ips: [], query: {}, cookies: { get() {} }, get: () => '' }
-        return hasPermission(node, perm, issuerCtx)
+        return { state: { account }, ip: '', ips: [], query: {}, cookies: { get() {} }, get: () => '' }
     }
 
     function pathForNode(ctx, node) {
@@ -458,20 +466,17 @@ exports.init = api => {
     async function deleteLinkedFileOnExpiration(link) {
         if (!link.deleteFileOnExpiration || link.isFolder || link.uri.endsWith('/')) return
         try {
-            const source = await getLinkSource(link)
-            if (!source) return
-            const stats = await fs.stat(source).catch(() => null)
-            if (!stats?.isFile()) return
-            await fs.rm(source, { force: true })
+            const issuer = getIssuerContext(link.by)
+            // only an explicit Admin link can schedule deletion without an accountable issuer
+            if (!issuer && link.by !== null) return
+            const node = await urlToNode(link.uri, issuer)
+            if (!node?.source || nodeIsFolder(node)) return
+            const stats = await fs.stat(node.source).catch(() => null)
+            if (!stats?.isFile() || !issuerHasPermission(link, node, 'can_delete')) return
+            await fs.rm(node.source, { force: true })
         }
         catch (e) {
             api.log(String(e))
         }
-    }
-
-    async function getLinkSource(link) {
-        if (link.source) return link.source
-        const node = await urlToNode(link.uri)
-        return node?.source
     }
 }

@@ -65,6 +65,13 @@ test('folder links follow the live issuer permissions on each target', async () 
     assert.equal(await customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), false)
 })
 
+test('a permission listener that requires a live issuer cannot grant access', async () => {
+    const listeners = [({ ctx }) => { if (ctx.state?.account) throw Error("No live client") }]
+    const link = { token: 'folder', by: 'member', uri: '/Movies/', isFolder: true, perms: ['read'] }
+    const { visit, nodes, hasPermission } = makePlugin([], listeners, [link])
+    assert.equal(hasPermission(nodes['/Movies/clip.txt'], 'can_read', await visit()), false)
+})
+
 test('admin and unattributed legacy folder links retain recorded permissions', async () => {
     for (const by of [null, '', undefined]) {
         const link = { token: 'folder', by, uri: '/Movies/', isFolder: true, perms: ['upload'] }

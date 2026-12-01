@@ -93,13 +93,13 @@ test('includePath is saved only for folder links', async () => {
     assert.equal(state.links.at(-1).includePath, undefined)
 })
 
-test('only the server assigns link ownership, creation time and source', async () => {
+test('only the server assigns ownership and creation time, and disk paths are never accepted', async () => {
     const state = makePlugin()
     await state.customRest.link({ uri: '/file.txt', by: 'other', creation: 1, source: '/elsewhere', extra: true }, makeCtx())
     const link = state.links[0]
     assert.equal(link.by, 'u')
     assert.ok(link.creation instanceof Date)
-    assert.equal(link.source, '/tmp/source')
+    assert.equal('source' in link, false)
     assert.equal('extra' in link, false)
 })
 
@@ -278,6 +278,26 @@ function makeFileDownload(days = 0, mode = { startAtDownload: false }) {
     }
 }
 
+test('expiration deletes only the current VFS file with live issuer permission or explicit Admin authority', async () => {
+    const links = [
+        { by: 'u', uri: '/current.txt' }, { by: 'u', uri: '/denied.txt' }, { by: 'disabled', uri: '/disabled.txt' },
+        { by: 'removed', uri: '/removed.txt' }, { by: null, uri: '/admin.txt' },
+        { by: '', uri: '/guest.txt' }, { uri: '/legacy.txt' }, { by: 'u', uri: '/gone.txt' }, { by: null, uri: '/now-folder' },
+    ].map(link => ({ ...link, token: link.uri, expiration: new Date(1), deleteFileOnExpiration: true, source: '/old/source' }))
+    const removed = []
+    const state = makePlugin({
+        links,
+        urlToNode: async uri => uri === '/gone.txt' ? undefined : { uri, source: '/current' + uri, isFolder: uri === '/now-folder' },
+        hasPermission: (node, perm, ctx) => perm === 'can_delete' && ctx.state.account.username === 'u' && node.uri === '/current.txt',
+        fs: { stat: async () => ({ isFile: () => true }), rm: async source => { removed.push(source) } },
+    })
+    state.accounts.set('disabled', { username: 'disabled', disabled: true })
+    state.purge()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(removed.sort(), ['/current/admin.txt', '/current/current.txt'])
+    assert.deepEqual(state.links, [])
+})
+
 test('existing folder links copy the saved short-url preference', async () => {
     let fileMenu
     let copied
@@ -337,7 +357,9 @@ test('existing folder links copy the saved short-url preference', async () => {
     }
 })
 
-function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {} } = {}) {
+function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {},
+    urlToNode = async uri => ({ uri, source: '/tmp/source', isFolder: uri.endsWith('/') }), hasPermission = () => true,
+    fs = require('node:fs/promises') } = {}) {
     const state = { links: links.slice(), events: {}, accounts: new Map([['u', { username: 'u' }]]) }
     let updateLinks
     const ret = plugin.init({
@@ -347,21 +369,21 @@ function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serv
             if (id === './perm') return { accountCanLogin: account => !account.disabled }
             if (id === './roots') return { roots: { compiled: () => host => roots[host] } }
             if (id === './vfs') return {
-                urlToNode: async uri => ({ uri, source: '/tmp/source', isFolder: uri.endsWith('/') }),
-                hasPermission: () => true,
+                urlToNode,
+                hasPermission,
                 getNodeName: node => node.uri.split('/').filter(Boolean).at(-1) || '',
                 nodeIsFolder: node => node.isFolder,
             }
             if (id === './serveFile') return { serveFileNode }
-            if (id === 'fs/promises') return require('node:fs/promises')
+            if (id === 'fs/promises') return fs
             throw new Error(id)
         },
         subscribeConfig(name, cb) {
             updateLinks = cb
             cb(state.links)
         },
-        setInterval() {},
-        events: { on() {} },
+        setInterval(cb) { state.purge = cb },
+        events: { on(name, cb) { state.events[name] = cb } },
         getConfig(name) {
             return name === 'onlyFor' ? ['u'] : undefined
         },
