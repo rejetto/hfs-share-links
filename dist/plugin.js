@@ -73,7 +73,7 @@ exports.init = api => {
     const shareLinkCookieRefreshed = Symbol('shareLinkCookieRefreshed')
     // multiple installed copies must clear the same request tokens during link creation
     const shareLinkTokens = Symbol.for('rejetto/hfs-share-links:tokens')
-    const shareLinkNodeAccess = Symbol('shareLinkNodeAccess')
+    const shareLinkNodePaths = Symbol('shareLinkNodePaths')
     api.subscribeConfig('links', v => {
         links = v.map(x => normalizeLink({ ...x, expiration: x.expiration && new Date(x.expiration) })) // conversion is necessary for hfs 0.57.0-rc10
         // checkVfsPermission runs once per permission check, so keep stable matching data out of its hot path
@@ -82,16 +82,15 @@ exports.init = api => {
     // purge
     api.setInterval(purgeExpiredLinks, 60_000)
 
+    // installed copies share a browser cookie, but each owns its own folder index
+    const folderScopeEvent = 'rejetto/hfs-share-links:folderForToken'
+    api.events.on(folderScopeEvent, token => folderLinksByToken.get(token)?.normalizedUri)
+
     api.events.on('checkVfsPermission', ({ node, perm, ctx }) => {
-        const access = getAccessForNode(ctx, node)
+        const access = getAccessForNode(ctx, node, perm)
         if (!access) return
-        if (isExpired(access.link))
-            return void purgeExpiredLinks()
-        if (access.perms.has(perm)) {
-            // a cookie-only visit skips middleware, so refresh access only after permission is confirmed
-            setShareLinkCookie(ctx, access.link.token)
-            return 0
-        }
+        setShareLinkCookie(ctx, access.link.token)
+        return 0
     })
 
     return {
@@ -162,8 +161,8 @@ exports.init = api => {
                 api.setConfig('links', links.filter(link => link.token !== filter.token || link.by !== by))
             },
             get_sharelink_access({ uri }, ctx) {
-                const access = uri && getAccessForUri(getShareLinkTokens(ctx), normalizeUri(uri))
-                if (!access || !uri || !isLinkForUri(access, uri) || !access.perms.has('can_list')) return false
+                const access = uri && getAccessForUri(getShareLinkTokens(ctx), normalizeUri(uri), 'can_list')
+                if (!access) return false
                 setShareLinkCookie(ctx, access.link.token)
                 return true
             },
@@ -242,7 +241,7 @@ exports.init = api => {
         if (ctx[shareLinkCookieRefreshed] === token) return
         ctx[shareLinkCookieRefreshed] = token
         // keep the cookie short-lived so folder access does not silently survive normal browsing
-        ctx.cookies.set('sharelink', encodeURIComponent(JSON.stringify([token, ...getCookieShareLinkTokens(ctx).filter(x => x !== token)].slice(0, 8))), { maxAge: 120_000, sameSite: 'strict', httpOnly: true })
+        ctx.cookies.set('sharelink', encodeURIComponent(JSON.stringify(getCookieShareLinkTokens(ctx, token).slice(0, 8))), { maxAge: 120_000, sameSite: 'strict', httpOnly: true })
     }
 
     function getFolderLinkAccess(token) {
@@ -251,23 +250,20 @@ exports.init = api => {
         return access
     }
 
-    function getAccessForUri(tokens, normalizedUri) {
+    function getAccessForUri(tokens, normalizedUri, perm) {
         for (const token of tokens) {
             const access = getFolderLinkAccess(token)
-            if (access && isLinkForNormalizedUri(access, normalizedUri))
+            if (access?.perms.has(perm) && isLinkForNormalizedUri(access, normalizedUri))
                 return access
         }
     }
 
-    function getAccessForNode(ctx, node) {
+    function getAccessForNode(ctx, node, perm) {
         if (!ctx[shareLinkTokens]?.length) return
-        ctx[shareLinkNodeAccess] ||= new WeakMap()
-        if (ctx[shareLinkNodeAccess].has(node))
-            return ctx[shareLinkNodeAccess].get(node)
-        // APIs like get_file_details receive many uris, so there is no single request uri to preselect
-        const access = getAccessForUri(ctx[shareLinkTokens], normalizeUri(nodeToUrl(node)))
-        ctx[shareLinkNodeAccess].set(node, access)
-        return access
+        // each permission may come from a different live link for the same node
+        const paths = ctx[shareLinkNodePaths] ||= new WeakMap()
+        if (!paths.has(node)) paths.set(node, normalizeUri(nodeToUrl(node)))
+        return getAccessForUri(ctx[shareLinkTokens], paths.get(node), perm)
     }
 
     function makeFolderLinkAccess(link) {
@@ -291,16 +287,19 @@ exports.init = api => {
         return ret
     }
 
-    function isLinkForUri(access, uri) {
-        return isLinkForNormalizedUri(access, normalizeUri(uri))
-    }
-
     function isLinkForNormalizedUri(access, uri) {
         return uri.startsWith(access.normalizedUri)
     }
 
     function normalizeUri(uri) {
-        return normalizeFilename(decodeUri(uri))
+        // decode and re-encode each filename so a literal percent escape stays distinct from the character it names
+        return uri.split('/').map(part => {
+            try { part = decodeURIComponent(part) } catch {}
+            // HFS 0.57.16 used this comparison before exporting normalizeFilename
+            const name = normalizeFilename ? normalizeFilename(part)
+                : (process.platform === 'win32' || process.platform === 'darwin' ? part.toLocaleLowerCase() : part).normalize()
+            return encodeURIComponent(name)
+        }).join('/')
     }
 
     function getShareLinkTokens(ctx) {
@@ -309,8 +308,19 @@ exports.init = api => {
         return getCookieShareLinkTokens(ctx)
     }
 
-    function getCookieShareLinkTokens(ctx) {
-        return parseShareLinkCookie(ctx.cookies.get('sharelink'))
+    function getCookieShareLinkTokens(ctx, newest) {
+        const tokens = parseShareLinkCookie(ctx.cookies.get('sharelink'))
+        if (newest) tokens.unshift(newest)
+        if (tokens.length < 2) return tokens
+        // cookies from earlier versions can contain several grants for the same folder
+        const seen = new Set()
+        return tokens.filter(token => {
+            const folder = folderLinksByToken.get(token)?.normalizedUri || api.events.emit(folderScopeEvent, token)?.[0]
+            const key = folder ? 'folder:' + folder : 'token:' + token
+            if (seen.has(key)) return false
+            seen.add(key)
+            return true
+        })
     }
 
     function parseShareLinkCookie(value) {
@@ -323,11 +333,6 @@ exports.init = api => {
         if (value.includes('~')) return [value, ...value.split('~').filter(Boolean)].slice(0, 8)
         try { return [decodeURIComponent(value)] }
         catch { return [value] }
-    }
-
-    function decodeUri(uri) {
-        try { return decodeURI(uri) }
-        catch { return uri }
     }
 
     function enforceFinalSlash(uri) {

@@ -41,10 +41,44 @@ test('another loaded copy cannot supply permissions for link creation', async ()
     await assert.rejects(issuer.customRest.link({ uri: '/Movies/' }, ctx), /missing permission/)
 })
 
-function makePlugin(directPermissions, listeners = []) {
+test('folder names containing percent escapes and reserved characters stay distinct', async () => {
+    const links = [{ token: 'hash', uri: '/%23/', isFolder: true, perms: ['read'] }]
+    const { visit, nodes, hasPermission } = makePlugin([], [], links)
+    const folder = nodes['/Movies/']
+    const ctx = await visit()
+    assert.ok(hasPermission({ ...folder, name: '#' }, 'can_read', ctx))
+    assert.equal(hasPermission({ ...folder, name: '%23' }, 'can_read', ctx), false)
+})
+
+test('the most recently opened link determines permissions for the same folder', async () => {
+    const links = [['list'], ['read']].map(perms => ({ token: perms[0], perms, uri: '/Movies/', isFolder: true }))
+    const { visit, nodes, hasPermission, customRest } = makePlugin([], [], links)
+    const ctx = await visit()
+    const node = nodes['/Movies/']
+    assert.equal(hasPermission(node, 'can_read', ctx), false)
+    assert.ok(hasPermission(node, 'can_list', ctx))
+    assert.equal(hasPermission(node, 'can_delete', ctx), false)
+    assert.equal(customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), true)
+})
+
+test('the last-opened folder link also wins across two active plugin copies', async () => {
+    const listeners = []
+    const make = perm => makePlugin([], listeners, [{ token: perm, perms: [perm], uri: '/Movies/', isFolder: true }])
+    const first = make('read')
+    const second = make('list')
+    const cookie = encodeURIComponent(JSON.stringify(['list', 'read']))
+    const ctx = { query: {}, cookies: { get: () => cookie, set() {} } }
+    await first.middleware(ctx)
+    await second.middleware(ctx)
+    assert.equal(first.hasPermission(first.nodes['/Movies/'], 'can_read', ctx), false)
+    assert.equal(second.hasPermission(second.nodes['/Movies/'], 'can_list', ctx), true)
+})
+
+function makePlugin(directPermissions, listeners = [], links) {
     const folder = { name: 'Movies', parent: { name: '' } }
     const nodes = { '/Movies/': folder, '/Movies/clip.txt': { name: 'clip.txt', parent: folder } }
     const shared = { token: 'folder', uri: '/Movies/', isFolder: true, perms: ['read', 'list', 'delete'] }
+    links ??= [shared]
     const savedLinks = []
     const { customRest, middleware } = plugin.init({
         _: {
@@ -65,12 +99,15 @@ function makePlugin(directPermissions, listeners = []) {
             if (id === 'fs/promises') return require('node:fs/promises')
             throw Error(id)
         },
-        subscribeConfig(_name, cb) { cb([shared]) },
+        subscribeConfig(_name, cb) { cb(links) },
         setInterval() {},
-        events: { on(name, cb) {
-            assert.equal(name, 'checkVfsPermission')
-            listeners.push(cb)
-        } },
+        events: {
+            on(name, cb) {
+                if (name === 'checkVfsPermission') listeners.push(cb)
+                else (listeners[name] ||= []).push(cb)
+            },
+            emit(name, ...args) { return listeners[name]?.map(cb => cb(...args)).filter(x => x !== undefined) },
+        },
         getConfig() {},
         getCurrentUsername: ctx => ctx.username || '',
         setConfig(_name, links) { savedLinks.push(links.at(-1)) },
@@ -86,7 +123,8 @@ function makePlugin(directPermissions, listeners = []) {
     }
 
     async function visit(username = 'member') {
-        const ctx = { username, session: {}, query: {}, cookies: { get: () => shared.token, set() {} } }
+        const cookie = encodeURIComponent(JSON.stringify(links.map(link => link.token)))
+        const ctx = { username, session: {}, query: {}, cookies: { get: () => cookie, set() {} } }
         await middleware(ctx)
         return ctx
     }

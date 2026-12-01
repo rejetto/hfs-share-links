@@ -174,7 +174,6 @@ function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serv
                 urlToNode: async uri => ({ uri, source: '/tmp/source', isFolder: uri.endsWith('/') }),
                 hasPermission: () => true,
                 getNodeName: node => node.uri.split('/').filter(Boolean).at(-1) || '',
-                normalizeFilename: x => x.normalize('NFC'),
                 nodeIsFolder: node => node.isFolder,
             }
             if (id === './serveFile') return { serveFileNode }
