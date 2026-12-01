@@ -82,6 +82,7 @@ exports.init = api => {
     const fs = api.require('fs/promises')
     const { _ } = api
     // keep in memory
+    let active = true
     let links = []
     let folderLinksByToken = new Map()
     const timers = require('./linkTimers')(startTimer, deleteLinkedFileOnExpiration, api.log)
@@ -117,6 +118,7 @@ exports.init = api => {
 
     return {
         unload() {
+            active = false
             // an old response can finish after a replacement plugin has loaded new configuration
             links = []
         },
@@ -165,6 +167,7 @@ exports.init = api => {
                     delete values.includePath
                 if (values.deleteFileOnExpiration && !hasPermission(node, 'can_delete', ctx))
                     throw "missing permission"
+                if (!active) throw 503
                 let {token} = values
                 if (_.find(links, { token }))
                     throw "token already exists"

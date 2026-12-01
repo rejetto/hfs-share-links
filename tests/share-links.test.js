@@ -315,6 +315,18 @@ test('new first-access downloads default to completion', async () => {
     assert.equal(state.links[0].downloadMustFinish, true)
 })
 
+test('a pending creation cannot replace saved links after the plugin stops', async () => {
+    const state = makePlugin({
+        links: [{ token: 'original', uri: '/original' }],
+        async urlToNode(uri) {
+            state.unload()
+            return { uri }
+        },
+    })
+    await assert.rejects(state.customRest.link({ uri: '/new' }, makeCtx()), err => err === 503)
+    assert.deepEqual(state.links.map(link => link.token), ['original'])
+})
+
 test('a stopped plugin cannot consume a link after a download finishes', async () => {
     const { state, request } = makeFileDownload()
     const { ctx, finish } = request()
