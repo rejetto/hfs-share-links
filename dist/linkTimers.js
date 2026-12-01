@@ -1,15 +1,15 @@
-module.exports = function linkTimers(start, deleteFile, log) {
+module.exports = function linkTimers(start, log) {
     // keep the file on disk until even lazily opened streams from earlier requests have finished
     const active = new Map()
     const uploadTimer = Symbol('shareLinkUploadTimer')
     const folderChoices = Symbol.for('rejetto/hfs-share-links:folderTimerChoices')
     const recordFolderGrant = Symbol.for('rejetto/hfs-share-links:recordFolderGrant')
-    return { trackDownload, download, deleteWhenIdle, folderRequest, uploadStarted, recordFolderGrant }
+    return { trackDownload, download, waitForDownloads, folderRequest, uploadStarted, recordFolderGrant }
 
     function trackDownload(link, ctx) {
         if (!link.deleteFileOnExpiration || !isGet(ctx)) return
         const key = link.uri
-        const group = active.get(key) || { count: 0, pending: [] }
+        const group = active.get(key) || { count: 0 }
         active.set(key, group)
         group.count++
         ctx.state.completed.then(release, release)
@@ -17,15 +17,13 @@ module.exports = function linkTimers(start, deleteFile, log) {
         function release() {
             if (--group.count) return
             active.delete(key)
-            group.pending.forEach(deleteFile)
+            group.resolve?.()
         }
     }
 
-    function deleteWhenIdle(link) {
-        if (!link.deleteFileOnExpiration) return
-        const group = active.get(link.uri)
-        if (group) group.pending.push(link)
-        else deleteFile(link)
+    function waitForDownloads(uri) {
+        const group = active.get(uri)
+        if (group) return group.idle ||= new Promise(resolve => { group.resolve = resolve })
     }
 
     function download(link, ctx) {

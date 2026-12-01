@@ -4,7 +4,7 @@ const { test } = require('node:test')
 const plugin = require('../dist/plugin.js')
 
 test('folder links outside configured host root use the request host', async () => {
-    const { customRest } = makePlugin({
+    const { customRest, creatorCtx } = makePlugin({
         links: [
             { token: 'inside', by: 'u', uri: '/dist/folder/', isFolder: true, perms: ['list'], days: 1 },
             { token: 'outside', by: 'u', uri: '/Movies/', isFolder: true, perms: ['list'], days: 1 },
@@ -12,7 +12,7 @@ test('folder links outside configured host root use the request host', async () 
         baseUrl: 'http://public.test',
         roots: { 'public.test': '/dist/' },
     })
-    const ctx = makeCtx({ url: 'http://request.test/~/api/plugins/share-links/get_links' })
+    const ctx = creatorCtx('u', { url: 'http://request.test/~/api/plugins/share-links/get_links' })
 
     const outside = await customRest.get_links({ uri: '/Movies/' }, ctx)
     assert.equal(outside.list[0].baseUrl, 'http://request.test')
@@ -28,7 +28,7 @@ test('listing and deleting links always enforce ownership', async () => {
         { uri: '/f', token: 'mine', by: 'u' },
         { uri: '/f', token: 'theirs', by: 'v' },
     ] })
-    const ctx = makeCtx()
+    const ctx = state.creatorCtx()
     await assert.rejects(state.customRest.get_links([], ctx), e => e === 400)
     assert.throws(() => state.customRest.del_link({}, ctx), e => e === 400)
     assert.deepEqual((await state.customRest.get_links({}, ctx)).list.map(x => x.token), ['mine'])
@@ -54,18 +54,67 @@ test('HFS 0.57.16 Admin seeds new links with their defaults and preserves unknow
         assert.equal(fields(owner).by.defaultValue, undefined)
 })
 
+test('renaming an account preserves its links and optional cleanup revokes only matching links', () => {
+    const links = [
+        { token: 'file', uri: '/f', by: 'u', deleteFileOnExpiration: true },
+        { token: 'folder', uri: '/Movies/', isFolder: true, by: 'u' },
+        { token: 'other', by: 'v' }, { token: 'admin', by: null }, { token: 'unknown' },
+    ]
+    const state = makePlugin({ links })
+    state.events.accountRenamed({ from: 'u', to: 'renamed' })
+    assert.deepEqual(state.links.map(x => x.by), ['renamed', 'renamed', 'v', null, undefined])
+    assert.equal(state.events.accountReferences({ usernames: ['u'], cleanup: true }), undefined)
+    assert.equal(state.events.accountReferences({ usernames: ['renamed'], cleanup: false }), 'Share-links (2)')
+    assert.equal(state.links.length, 5)
+    state.events.accountReferences({ usernames: ['renamed'], cleanup: true })
+    assert.deepEqual(state.links.map(x => x.token), ['other', 'admin', 'unknown'])
+})
+
+test('old creator lists keep their policy after migration, rename, cleanup and restart', async () => {
+    for (const config of [{}, { onlyFor: [] }]) {
+        makePlugin({ config })
+        assert.equal(config.creatorAccess, 'all')
+    }
+    const config = { onlyFor: ['anna'] }
+    const accounts = new Map(['anna', 'bruno'].map(username => [username, { username }]))
+    const state = makePlugin({ config, accounts })
+    const list = (instance, username) => instance.customRest.get_links({}, instance.creatorCtx(username))
+    assert.equal(config.creatorAccess, 'selected')
+    assert.ok(await list(state, 'anna'))
+    assert.equal(await list(state, 'bruno'), false)
+    const anna = accounts.get('anna')
+    accounts.delete('anna')
+    anna.username = 'anna.rossi'
+    accounts.set(anna.username, anna)
+    state.events.accountRenamed({ from: 'anna', to: anna.username })
+    assert.equal(await list(state, 'anna'), false)
+    assert.ok(await list(state, 'anna.rossi'))
+    const change = { usernames: ['anna.rossi'], cleanup: false }
+    assert.equal(state.events.accountReferences(change), 'Share-links creator list')
+    assert.deepEqual(config.onlyFor, ['anna.rossi'])
+    state.events.accountReferences({ ...change, cleanup: true })
+    assert.deepEqual(config.onlyFor, [])
+    const restarted = makePlugin({ config, accounts })
+    assert.equal(config.creatorAccess, 'selected')
+    assert.equal(await list(restarted, 'anna.rossi'), false)
+    assert.equal(await list(restarted, 'bruno'), false)
+    config.creatorAccess = 'all'
+    assert.ok(await list(restarted, 'bruno'))
+    assert.equal(await list(restarted, ''), false)
+})
+
 test('guests can redeem existing links but only signed-in creators manage links', async () => {
     const links = [{ token: 'legacy', by: '', uri: '/f' }, { token: 'old', uri: '/g' }]
     let downloads = 0
     const state = makePlugin({ links, serveFileNode() { downloads++ } })
-    const ctx = { ...makeCtx(), username: '' }
+    const ctx = makeCtx()
     await assert.rejects(state.customRest.link({ uri: '/f' }, ctx), e => e === 401)
     assert.equal(await state.customRest.get_links({}, ctx), false)
     assert.throws(() => state.customRest.del_link({ token: 'legacy' }, ctx), e => e === 401)
     const entry = { n: 'f' }
     state.onDirEntry({ ctx, entry, node: { uri: '/f' } })
     assert.equal(entry.shareLinks, undefined)
-    assert.deepEqual((await state.customRest.get_links({}, makeCtx())).list, [])
+    assert.deepEqual((await state.customRest.get_links({}, state.creatorCtx())).list, [])
     for (const { token } of links)
         await state.middleware({ ...ctx, query: { sharelink: token } })
     assert.equal(downloads, 2)
@@ -74,17 +123,17 @@ test('guests can redeem existing links but only signed-in creators manage links'
 test('files and folders can be shared permanently while zero-day links keep their timer', async () => {
     const state = makePlugin()
     for (const uri of ['/file.txt', '/Movies/']) {
-        const link = await state.customRest.link({ uri, token: uri, daysStartOnAccess: false }, makeCtx())
+        const link = await state.customRest.link({ uri, token: uri, daysStartOnAccess: false }, state.creatorCtx())
         assert.equal(link.daysStartOnAccess, false)
         assert.equal(link.expiration, undefined)
     }
-    const timed = await state.customRest.link({ uri: '/file.txt', days: 0 }, makeCtx())
+    const timed = await state.customRest.link({ uri: '/file.txt', days: 0 }, state.creatorCtx())
     assert.equal(timed.daysStartOnAccess, true)
 })
 
 test('includePath is saved only for folder links', async () => {
     const state = makePlugin()
-    const ctx = makeCtx()
+    const ctx = state.creatorCtx()
 
     const folder = await state.customRest.link({ uri: '/Movies/', isFolder: true, perms: ['list'], includePath: false }, ctx)
     assert.equal(folder.includePath, false)
@@ -97,10 +146,10 @@ test('includePath is saved only for folder links', async () => {
 test('links created through the API store a URI matching the resolved VFS target', async () => {
     const state = makePlugin({ urlToNode: async uri => ({ uri, isFolder: !uri.includes('.txt') }) })
     for (const [uri, expected] of [['/Movies', '/Movies/'], ['/notes.txt/', '/notes.txt'], ['/', '/']]) {
-        await state.customRest.link({ uri, token: uri, daysStartOnAccess: false }, makeCtx())
+        await state.customRest.link({ uri, token: uri, daysStartOnAccess: false }, state.creatorCtx())
         assert.equal(state.links.at(-1).uri, expected)
         for (const filter of [uri, expected]) {
-            const { list } = await state.customRest.get_links({ uri: filter }, makeCtx())
+            const { list } = await state.customRest.get_links({ uri: filter }, state.creatorCtx())
             assert.deepEqual(list.map(link => link.token), [uri])
         }
     }
@@ -108,12 +157,72 @@ test('links created through the API store a URI matching the resolved VFS target
 
 test('only the server assigns ownership and creation time, and disk paths are never accepted', async () => {
     const state = makePlugin()
-    await state.customRest.link({ uri: '/file.txt', by: 'other', creation: 1, source: '/elsewhere', extra: true }, makeCtx())
+    await state.customRest.link({ uri: '/file.txt', by: 'other', creation: 1, source: '/elsewhere', extra: true }, state.creatorCtx())
     const link = state.links[0]
     assert.equal(link.by, 'u')
     assert.ok(link.creation instanceof Date)
     assert.equal('source' in link, false)
     assert.equal('extra' in link, false)
+})
+
+test('listing links keeps the owners selected before a username changes hands', async () => {
+    const state = makePlugin({ links: [{ token: 'different-owner', uri: '/f', by: 'other' }] })
+    const listing = state.customRest.get_links({}, state.creatorCtx())
+    state.events.accountRenamed({ from: 'u', to: 'renamed' })
+    state.events.accountRenamed({ from: 'other', to: 'u' })
+    assert.deepEqual((await listing).list, [])
+})
+
+test('listing and deleting require the authenticated account and its current group membership', async () => {
+    for (const change of ['replace', 'disable', 'remove group']) {
+        const account = { username: 'u', belongs: ['creators'] }
+        const state = makePlugin({ accounts: new Map([['u', account]]),
+            config: { creatorAccess: 'selected', onlyFor: ['creators'] }, links: [{ token: 'file', uri: '/f', by: 'u' }] })
+        const listing = state.creatorCtx(), deletion = state.creatorCtx()
+        for (const ctx of [listing, deletion])
+            assert.equal((await state.customRest.get_links({}, ctx)).list.length, 1)
+        if (change === 'replace') state.accounts.set('u', { ...account })
+        if (change === 'disable') account.disabled = true
+        if (change === 'remove group') account.belongs = []
+        assert.equal(await state.customRest.get_links({}, listing), false)
+        assert.throws(() => state.customRest.del_link({ token: 'file' }, deletion), e => e === 401)
+        assert.equal(state.links.length, 1)
+    }
+})
+
+test('creating a link uses the current creator after a rename and rejects a replaced account', async () => {
+    for (const change of ['rename', 'recreate', 'restrict']) {
+        const config = { creatorAccess: 'all' }
+        const state = makePlugin({ config, async urlToNode(uri) {
+            const account = state.accounts.get('u')
+            if (change === 'restrict') {
+                config.creatorAccess = 'selected'
+                config.onlyFor = []
+            }
+            else {
+                state.accounts.delete('u')
+                if (change === 'rename') {
+                    account.username = 'renamed'
+                    state.accounts.set(account.username, account)
+                    state.events.accountRenamed({ from: 'u', to: account.username })
+                }
+                else {
+                    state.events.accountReferences({ usernames: ['u'], cleanup: true })
+                    state.accounts.set('u', { username: 'u' })
+                }
+            }
+            return { uri, source: '/tmp/source' }
+        } })
+        const creation = state.customRest.link({ uri: '/f' }, state.creatorCtx())
+        if (change === 'rename') {
+            await creation
+            assert.equal(state.links[0].by, 'renamed')
+        }
+        else {
+            await assert.rejects(creation, err => err === 401)
+            assert.deepEqual(state.links, [])
+        }
+    }
 })
 
 test('short folder links redirect to the stored folder path', async () => {
@@ -145,7 +254,7 @@ test('folder links already on the target path do not redirect', async () => {
 test('a zero-duration first-access folder cannot grant access, and stays editable in Admin', async () => {
     const links = [{ token: 'legacy', uri: '/f/', by: 'u', isFolder: true, perms: ['list'], daysStartOnAccess: true, days: 0 }]
     const state = makePlugin({ links })
-    await assert.rejects(state.customRest.link({ uri: '/f/', days: 0 }, makeCtx()), /positive duration/)
+    await assert.rejects(state.customRest.link({ uri: '/f/', days: 0 }, state.creatorCtx()), /positive duration/)
     const ctx = makeCtx({ path: '/f/', query: { sharelink: 'legacy' } })
     assert.equal(await state.customRest.get_sharelink_access({ uri: '/f/' }, ctx), false)
     assert.equal(state.links.length, 1)
@@ -225,12 +334,22 @@ test('a direct file share follows loss and restoration of issuer access', async 
     await allowed.finish()
 })
 
+test('renaming the creator during a download still consumes its original link', async () => {
+    const { state, request } = makeFileDownload()
+    const { ctx, finish } = request()
+    await state.middleware(ctx)
+    state.events.accountRenamed({ from: 'u', to: 'renamed' })
+    assert.equal(state.links[0].by, 'renamed')
+    await finish()
+    assert.equal(state.links.length, 0)
+})
+
 test('a late download completion leaves a reissued token alone', async () => {
     const { state, request } = makeFileDownload()
     const { ctx, finish } = request()
     await state.middleware(ctx)
-    state.customRest.del_link({ token: 'file' }, makeCtx())
-    await state.customRest.link({ uri: '/new', token: 'file', days: 1 }, makeCtx())
+    state.customRest.del_link({ token: 'file' }, state.creatorCtx())
+    await state.customRest.link({ uri: '/new', token: 'file', days: 1 }, state.creatorCtx())
     await finish()
     assert.equal(state.links[0].uri, '/new')
     assert.equal(state.links[0].expiration, undefined)
@@ -287,7 +406,7 @@ test('the first completed final range starts the timer despite an unrelated conf
     assert.equal(state.links[0].expiration, undefined)
     const resumed = request({ status: 206, lastByte: true })
     await state.middleware(resumed.ctx)
-    await state.customRest.link({ uri: '/other', token: 'other' }, makeCtx())
+    await state.customRest.link({ uri: '/other', token: 'other' }, state.creatorCtx())
     await resumed.finish()
     assert.ok(state.links[0].expiration > Date.now())
     assert.equal(state.links[1].token, 'other')
@@ -311,7 +430,7 @@ test('legacy links and explicit start-at-download links start on accepted GET, i
 
 test('new first-access downloads default to completion', async () => {
     const state = makePlugin()
-    await state.customRest.link({ uri: '/file.txt', days: 1 }, makeCtx())
+    await state.customRest.link({ uri: '/file.txt', days: 1 }, state.creatorCtx())
     assert.equal(state.links[0].downloadMustFinish, true)
 })
 
@@ -323,7 +442,7 @@ test('a pending creation cannot replace saved links after the plugin stops', asy
             return { uri }
         },
     })
-    await assert.rejects(state.customRest.link({ uri: '/new' }, makeCtx()), err => err === 503)
+    await assert.rejects(state.customRest.link({ uri: '/new' }, state.creatorCtx()), err => err === 503)
     assert.deepEqual(state.links.map(link => link.token), ['original'])
 })
 
@@ -336,10 +455,11 @@ test('a stopped plugin cannot consume a link after a download finishes', async (
     assert.equal(state.links.length, 1)
 })
 
-function makeFileDownload(days = 0, mode = { downloadMustFinish: true }) {
+function makeFileDownload(days = 0, mode = { downloadMustFinish: true }, options = {}) {
     const state = makePlugin({
         links: [{ token: 'file', uri: '/file.txt', by: 'u', daysStartOnAccess: true, days, ...mode }],
         serveFileNode(ctx, node) { ctx.state.fileSource = node.source },
+        ...options,
     })
     return { state, request }
 
@@ -353,6 +473,52 @@ function makeFileDownload(days = 0, mode = { downloadMustFinish: true }) {
         return { ctx, async finish() { complete(); await new Promise(resolve => setImmediate(resolve)) } }
     }
 }
+
+test('outstanding file deletions follow account renames and optional reference cleanup', async () => {
+    for (const cleanup of [false, true]) {
+        const deleted = []
+        const { state, request } = makeFileDownload(0, { deleteFileOnExpiration: true, downloadMustFinish: false }, {
+            hasPermission: (_node, perm, ctx) => perm !== 'can_delete' || ctx.state.account.username === 'renamed',
+            fs: { stat: async () => ({ isFile: () => true }), rm: async file => { deleted.push(file) } },
+        })
+        const { ctx, finish } = request()
+        await state.middleware(ctx)
+        assert.deepEqual(state.links, [])
+        assert.equal(state.events.accountReferences({ usernames: ['u'], cleanup: false }), 'Share-links pending file deletions (1)')
+        state.accounts.delete('u')
+        state.accounts.set('renamed', { username: 'renamed' })
+        state.events.accountRenamed({ from: 'u', to: 'renamed' })
+        assert.equal(state.events.accountReferences({ usernames: ['u'], cleanup: false }), undefined)
+        state.accounts.delete('renamed')
+        assert.equal(state.events.accountReferences({ usernames: ['renamed'], cleanup }), 'Share-links pending file deletions (1)')
+        state.accounts.set('renamed', { username: 'renamed' })
+        await finish()
+        assert.deepEqual(deleted, cleanup ? [] : ['/tmp/source'])
+        assert.equal(state.events.accountReferences({ usernames: ['renamed'], cleanup: false }), undefined)
+    }
+})
+
+test('reference cleanup or plugin unload cancels an expired deletion during filesystem lookup', async () => {
+    for (const unload of [false, true]) {
+        let inspecting, resume
+        const inspection = new Promise(resolve => { inspecting = resolve })
+        const metadata = new Promise(resolve => { resume = resolve })
+        const deleted = []
+        const state = makePlugin({
+            links: [{ token: 'file', uri: '/file', by: 'u', expiration: new Date(1), deleteFileOnExpiration: true }],
+            fs: { stat() { inspecting(); return metadata }, rm: async file => { deleted.push(file) } },
+        })
+        state.purge()
+        await inspection
+        state.accounts.delete('u')
+        if (unload) state.unload()
+        else assert.equal(state.events.accountReferences({ usernames: ['u'], cleanup: true }), 'Share-links pending file deletions (1)')
+        state.accounts.set('u', { username: 'u' })
+        resume({ isFile: () => true })
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(deleted, [])
+    }
+})
 
 test('expiration deletes only the current VFS file with live issuer permission or explicit Admin authority', async () => {
     const links = [
@@ -434,10 +600,10 @@ test('existing folder links copy the saved short-url preference', async () => {
     }
 })
 
-function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {},
+function makePlugin({ links = [], config = {}, baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {},
     urlToNode = async uri => ({ uri, parent: { uri: '/' }, source: '/tmp/source', isFolder: uri.endsWith('/') }), hasPermission = () => true,
-    fs = require('node:fs/promises') } = {}) {
-    const state = { links: links.slice(), events: {}, accounts: new Map([['u', { username: 'u' }]]) }
+    accounts = new Map([['u', { username: 'u' }]]), fs = require('node:fs/promises') } = {}) {
+    const state = { links: links.slice(), events: {}, accounts }
     let updateLinks
     const ret = plugin.init({
         _: makeLodash(),
@@ -461,21 +627,31 @@ function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serv
         },
         setInterval(cb) { state.purge = cb },
         events: { on(name, cb) { state.events[name] = cb } },
-        getConfig(name) {
-            return name === 'onlyFor' ? ['u'] : undefined
-        },
+        getConfig: name => config[name],
         getAccount: name => state.accounts.get(name),
-        ctxBelongsTo: () => true,
-        getCurrentUsername: ctx => ctx.username ?? 'u',
+        ctxBelongsTo(ctx, names) {
+            const account = ctx.state.account
+            const usernames = ctx.state.usernames ||= new Set([account.username, ...(account.belongs || [])])
+            return names.some(name => usernames.has(name))
+        },
+        getCurrentUsername: ctx => ctx.state.account?.username || '',
         setConfig(name, value) {
-            if (name !== 'links') return
+            if (name !== 'links') {
+                config[name] = value
+                return
+            }
             state.links = value
             updateLinks(value)
         },
         misc: { randomId: () => 'generated-token' },
         log: () => {},
     })
-    return Object.assign(state, ret)
+    function creatorCtx(username = 'u', options) {
+        const ctx = makeCtx(options)
+        ctx.state.account = state.accounts.get(username)
+        return ctx
+    }
+    return Object.assign(state, ret, { creatorCtx })
 }
 
 function makeCtx({ url = 'http://localhost/', path = '/', query = {}, root, revProxyPath = '' } = {}) {

@@ -5,9 +5,9 @@ const test = require('node:test')
 const plugin = require('../dist/plugin.js')
 
 test('folder links cannot grant permissions the creator does not have', async () => {
-    const { customRest } = makePlugin(['can_read', 'can_list', 'can_see'])
+    const { customRest, visit } = makePlugin(['can_read', 'can_list', 'can_see'])
     await assert.rejects(
-        customRest.link({ uri: '/Movies/', isFolder: false, perms: ['list', 'delete'] }, { username: 'member' }),
+        customRest.link({ uri: '/Movies/', isFolder: false, perms: ['list', 'delete'] }, await visit()),
         /missing permission/)
 })
 
@@ -38,6 +38,7 @@ test('another loaded copy cannot supply permissions for link creation', async ()
     const recipient = makePlugin([], listeners)
     const issuer = makePlugin([], listeners)
     const ctx = await recipient.visit()
+    issuer.accounts.set('member', ctx.state.account)
     await issuer.middleware(ctx)
     await assert.rejects(issuer.customRest.link({ uri: '/Movies/' }, ctx), /missing permission/)
 })
@@ -67,7 +68,7 @@ test('folder links follow the live issuer permissions on each target', async () 
 })
 
 test('a permission listener that requires a live issuer cannot grant access', async () => {
-    const listeners = [({ ctx }) => { if (ctx.state?.account) throw Error("No live client") }]
+    const listeners = [({ ctx }) => { if (!ctx.username && ctx.state?.account) throw Error("No live client") }]
     const link = { token: 'folder', by: 'member', uri: '/Movies/', isFolder: true, perms: ['read'] }
     const { visit, nodes, hasPermission } = makePlugin([], listeners, [link])
     assert.equal(hasPermission(nodes['/Movies/clip.txt'], 'can_read', await visit()), false)
@@ -87,15 +88,15 @@ test('admin and unattributed legacy folder links retain recorded permissions', a
 })
 
 test('an upload-only folder can be shared by someone with only upload permission', async () => {
-    const { customRest, savedLinks } = makePlugin(['can_upload'])
-    await customRest.link({ uri: '/Movies/', perms: ['upload'] }, { username: 'member' })
+    const { customRest, savedLinks, visit } = makePlugin(['can_upload'])
+    await customRest.link({ uri: '/Movies/', perms: ['upload'] }, await visit())
     assert.deepEqual(savedLinks.at(-1).perms, ['upload'])
 })
 
 test('delete-only links can share deletable children of a protected VFS folder', async () => {
-    const { customRest, nodes, savedLinks } = makePlugin(['can_delete'])
+    const { customRest, nodes, savedLinks, visit } = makePlugin(['can_delete'])
     nodes['/Movies/'].original = {}
-    await customRest.link({ uri: '/Movies/', perms: ['delete'] }, { username: 'member' })
+    await customRest.link({ uri: '/Movies/', perms: ['delete'] }, await visit())
     assert.deepEqual(savedLinks.at(-1).perms, ['delete'])
 })
 
@@ -237,7 +238,7 @@ function makePlugin(directPermissions, listeners = [], links) {
             },
             emit(name, ...args) { return listeners[name]?.map(cb => cb(...args)).filter(x => x !== undefined) },
         },
-        getConfig() {},
+        getConfig: name => name === 'creatorAccess' ? 'all' : undefined,
         getAccount: name => accounts.get(name),
         getCurrentUsername: ctx => ctx.username || '',
         setConfig(name, links) { if (name === 'links') savedLinks.push(links.at(-1)) },
@@ -252,13 +253,13 @@ function makePlugin(directPermissions, listeners = [], links) {
         const who = node[perm] ?? true
         const statuses = listeners.map(check => check({ node, perm, who, ctx })).filter(code => code !== undefined)
         if (statuses.length) return Math.max(...statuses) === 0
-        if (ctx.state?.account) return who === true || Array.isArray(who) && who.includes(ctx.state.account.username)
+        if (!ctx.username && ctx.state?.account) return who === true || Array.isArray(who) && who.includes(ctx.state.account.username)
         return directPermissions.includes(perm)
     }
 
     async function visit(username = 'member') {
         const cookie = encodeURIComponent(JSON.stringify(links.map(link => link.token)))
-        const ctx = { username, session: {}, query: {}, cookies: { get: () => cookie, set() {} } }
+        const ctx = { username, state: { account: accounts.get(username) }, session: {}, query: {}, cookies: { get: () => cookie, set() {} } }
         await middleware(ctx)
         return ctx
     }

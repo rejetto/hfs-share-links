@@ -12,6 +12,8 @@ With **Time starts from first access**, a new link starts its timer when a downl
 
 For folder links, a successful listing or deletion, or an accepted upload, also starts the timer. Downloads inside a folder and ZIP downloads use the same checkbox. A folder needs a positive duration when its timer starts on first access. For a file, zero closes the link to new requests at the selected trigger; downloads already accepted can finish.
 
+If an expired link is waiting to delete a file, renaming the creator updates that pending deletion. On HFS 3.5 or later, **Remove references** in the account deletion dialog cancels it. Stopping or reloading the plugin also cancels pending file deletions.
+
 ---
 
 On the Admin-panel you will see

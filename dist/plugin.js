@@ -30,11 +30,22 @@ exports.changelog = [
 ]
 // older Admin versions read Add defaults before decoding a nested field builder sent as a string
 exports.config = () => ({
+    creatorAccess: {
+        md: 6,
+        type: 'select',
+        label: "Who can create and manage links?",
+        options: {
+            "All signed-in accounts": 'all',
+            "Selected accounts and groups": 'selected',
+        },
+    },
     onlyFor: {
+        md: 6,
         type: 'username',
         multiple: true,
-        label: "Show only for",
-        helperText: "Leave empty to allow all signed-in accounts",
+        label: "Accounts and groups",
+        showIf: values => values.creatorAccess === 'selected',
+        helperText: "If the list is empty, nobody can create or manage links.",
     },
     links: {
         type: 'array',
@@ -81,11 +92,18 @@ exports.init = api => {
     const { serveFileNode } = api.require('./serveFile')
     const fs = api.require('fs/promises')
     const { _ } = api
+    if (api.getConfig('creatorAccess') == null) {
+        // earlier releases allowed every signed-in account when the list was empty
+        api.setConfig('creatorAccess', api.getConfig('onlyFor')?.length ? 'selected' : 'all')
+    }
     // keep in memory
     let active = true
     let links = []
+    const renamedRows = new WeakMap()
+    // an expired link still references its owner until its pending file deletion has been authorized
+    const pendingDeletions = new Set()
     let folderLinksByToken = new Map()
-    const timers = require('./linkTimers')(startTimer, deleteLinkedFileOnExpiration, api.log)
+    const timers = require('./linkTimers')(startTimer, api.log)
     api.events.on('uploadStart', timers.uploadStarted)
     const shareLinkCookieRefreshed = Symbol('shareLinkCookieRefreshed')
     // multiple installed copies must clear the same request tokens during link creation
@@ -96,6 +114,11 @@ exports.init = api => {
         links = v.map(x => {
             const link = normalizeLink({ ...x, expiration: x.expiration && new Date(x.expiration) })
             const old = previous.get(link.token)
+            // only the account rename handler can carry an active transfer over to its renamed row
+            if (old && renamedRows.get(x) === old) {
+                renamedRows.delete(x)
+                old.by = link.by
+            }
             // a download may finish after an unrelated config edit or after its token was reissued
             return old && _.isEqual(old, link) ? old : link
         })
@@ -109,6 +132,44 @@ exports.init = api => {
     const folderScopeEvent = 'rejetto/hfs-share-links:folderForToken'
     api.events.on(folderScopeEvent, token => folderLinksByToken.get(token)?.normalizedUri)
 
+    api.events.on('accountRenamed', ({ from, to }) => {
+        for (const link of pendingDeletions)
+            if (link.by === from) link.by = to
+        const onlyFor = api.getConfig('onlyFor')
+        if (onlyFor?.includes(from))
+            api.setConfig('onlyFor', [...new Set(onlyFor.map(name => name === from ? to : name))])
+        if (!links.some(link => link.by === from)) return
+        api.setConfig('links', links.map(link => {
+            if (link.by !== from) return link
+            const row = { ...link, by: to }
+            renamedRows.set(row, link)
+            return row
+        }))
+    })
+
+    api.events.on('accountReferences', ({ usernames, cleanup }) => {
+        const owners = new Set(usernames)
+        const remaining = links.filter(link => !owners.has(link.by))
+        let pendingCount = 0
+        for (const link of pendingDeletions) {
+            if (!owners.has(link.by)) continue
+            pendingCount++
+            if (cleanup) pendingDeletions.delete(link)
+        }
+        const count = links.length - remaining.length
+        const onlyFor = api.getConfig('onlyFor') || []
+        const allowed = onlyFor.filter(name => !owners.has(name))
+        const listChanged = allowed.length !== onlyFor.length
+        if (cleanup && listChanged) api.setConfig('onlyFor', allowed)
+        // removal by Admin revokes the links; only expiration can delete their files
+        if (cleanup && count) api.setConfig('links', remaining)
+        const references = []
+        if (count) references.push(`(${count})`)
+        if (pendingCount) references.push(`pending file deletions (${pendingCount})`)
+        if (listChanged) references.push("creator list")
+        if (references.length) return "Share-links " + references.join(' and ')
+    })
+
     api.events.on('checkVfsPermission', ({ node, perm, ctx }) => {
         const access = getAccessForNode(ctx, node, perm)
         if (!access) return
@@ -121,6 +182,7 @@ exports.init = api => {
             active = false
             // an old response can finish after a replacement plugin has loaded new configuration
             links = []
+            pendingDeletions.clear()
         },
         onDirEntry({ entry, node, ctx }) {
             const by = allowedCreator(ctx)
@@ -132,8 +194,7 @@ exports.init = api => {
         },
         customRest: {
             async link(values, ctx) {
-                const by = allowedCreator(ctx)
-                if (!by) throw 401
+                if (!currentCreator(ctx)) throw 401
                 // ownership and other server metadata must never come from the request
                 values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'downloadMustFinish', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
                 if (!values.uri)
@@ -167,7 +228,10 @@ exports.init = api => {
                     delete values.includePath
                 if (values.deleteFileOnExpiration && !hasPermission(node, 'can_delete', ctx))
                     throw "missing permission"
+                // account cleanup or rename can run while HFS resolves the target and its permissions
                 if (!active) throw 503
+                const by = currentCreator(ctx)
+                if (!by) throw 401
                 let {token} = values
                 if (_.find(links, { token }))
                     throw "token already exists"
@@ -177,23 +241,23 @@ exports.init = api => {
                 return { ...safeLink(rec), ...getPublicUrlParts(rec, ctx, await getBaseUrlOrDefault()) }
             },
             async get_links(filter = {}, ctx) {
-                const by = allowedCreator(ctx)
+                const by = currentCreator(ctx)
                 if (!by) return false
                 if (!_.isPlainObject(filter) || Object.entries(filter).some(([key, value]) =>
                     !['uri', 'token'].includes(key) || typeof value !== 'string'))
                     throw 400
-                const baseUrl = await getBaseUrlOrDefault()
                 const includeSharePath = 'uri' in filter
                 const path = filter.uri?.replace(/\/+$/, '')
+                const owned = links.filter(link => link.by === by && (!includeSharePath || link.uri === path || link.uri === path + '/')
+                    && (filter.token === undefined || link.token === filter.token))
+                const baseUrl = await getBaseUrlOrDefault()
                 return {
                     baseUrl,
-                    list: links.filter(link => link.by === by && (!includeSharePath || link.uri === path || link.uri === path + '/')
-                        && (filter.token === undefined || link.token === filter.token)).map(link =>
-                        ({ ...safeLink(link), ...getPublicUrlParts(link, ctx, baseUrl, includeSharePath) })),
+                    list: owned.map(link => ({ ...safeLink(link), ...getPublicUrlParts(link, ctx, baseUrl, includeSharePath) })),
                 }
             },
             del_link(filter, ctx) {
-                const by = allowedCreator(ctx)
+                const by = currentCreator(ctx)
                 if (!by) throw 401
                 if (!_.isPlainObject(filter) || typeof filter.token !== 'string' || !filter.token)
                     throw 400
@@ -258,7 +322,7 @@ exports.init = api => {
         }
         else {
             api.setConfig('links', links.filter(x => x !== link))
-            timers.deleteWhenIdle(link)
+            deleteLinkedFileOnExpiration(link)
         }
     }
 
@@ -277,11 +341,20 @@ exports.init = api => {
         return entry.n.endsWith('/') ? uri : uri.slice(0, -1)
     }
 
+    function currentCreator(ctx) {
+        const { account } = ctx.state
+        if (!account || api.getAccount(account.username) !== account || !accountCanLogin(account)) return
+        // HFS can authenticate and cache group membership before the management request body arrives
+        delete ctx.state.usernames
+        return allowedCreator(ctx)
+    }
+
     function allowedCreator(ctx) {
         const username = api.getCurrentUsername(ctx)
         if (!username) return
-        const limitTo = api.getConfig('onlyFor')
-        if (!limitTo?.length || api.ctxBelongsTo(ctx, limitTo)) return username
+        if (api.getConfig('creatorAccess') === 'all') return username
+        const allowed = api.getConfig('onlyFor') || []
+        if (api.ctxBelongsTo(ctx, allowed)) return username
     }
 
     function isExpired(link) {
@@ -486,12 +559,15 @@ exports.init = api => {
         if (!expired.length) return
         links = active
         api.setConfig('links', links)
-        expired.forEach(timers.deleteWhenIdle)
+        expired.forEach(deleteLinkedFileOnExpiration)
     }
 
     async function deleteLinkedFileOnExpiration(link) {
         if (!link.deleteFileOnExpiration || link.isFolder) return
+        pendingDeletions.add(link)
         try {
+            await timers.waitForDownloads(link.uri)
+            if (!pendingDeletions.has(link)) return
             const issuer = getIssuerContext(link.by)
             // only an explicit Admin link can schedule deletion without an accountable issuer
             if (!issuer && link.by !== null) return
@@ -499,10 +575,15 @@ exports.init = api => {
             if (!node?.source || nodeIsFolder(node)) return
             const stats = await fs.stat(node.source).catch(() => null)
             if (!stats?.isFile() || !issuerHasPermission(link, node, 'can_delete')) return
+            // Admin can cancel the deletion while the file is being resolved or inspected
+            if (!pendingDeletions.delete(link)) return
             await fs.rm(node.source, { force: true })
         }
         catch (e) {
             api.log(String(e))
+        }
+        finally {
+            pendingDeletions.delete(link)
         }
     }
 }

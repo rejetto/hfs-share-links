@@ -3,21 +3,21 @@ const test = require('node:test')
 const linkTimers = require('../dist/linkTimers')
 
 test('expiry waits for the last previously admitted transfer, even if it aborts', async () => {
-    const deleted = []
-    const link = { source: '/file', deleteFileOnExpiration: true }
-    const timers = linkTimers(() => {}, item => deleted.push(item), () => {})
+    let idle = false
+    const link = { uri: '/file', deleteFileOnExpiration: true }
+    const timers = linkTimers(() => {}, () => {})
     let finish, abort
     const a = new Promise(resolve => { finish = resolve })
     const b = new Promise((resolve, reject) => { abort = reject })
     for (const completed of [a, b])
         timers.trackDownload(link, { method: 'GET', res: {}, state: { completed } })
-    timers.deleteWhenIdle(link)
+    const ready = timers.waitForDownloads(link.uri).then(() => { idle = true })
     finish()
     await a
-    assert.deepEqual(deleted, [])
+    assert.equal(idle, false)
     abort(Error('closed'))
-    await b.catch(() => {})
-    assert.deepEqual(deleted, [link])
+    await ready
+    assert.ok(idle)
 })
 
 test('folder timers observe the actual operation and ignore permission probes and ZIP traversal', async () => {
@@ -25,7 +25,7 @@ test('folder timers observe the actual operation and ignore permission probes an
     const link = { daysStartOnAccess: true, downloadMustFinish: true, days: 1 }
     const candidate = { link, normalizedUri: '/shared/', perms: new Set(['can_upload', 'can_delete', 'can_read', 'can_archive']) }
     let starts = 0
-    const timers = linkTimers(() => { starts++ }, () => {}, () => {})
+    const timers = linkTimers(() => { starts++ }, () => {})
     const ctx = { query: {}, path: '/shared/', status: 200, res: { writableFinished: true }, state: {} }
     for (const [method, extra, status, expected] of [
         ['GET', { serveApp: true }, 200, 0],
