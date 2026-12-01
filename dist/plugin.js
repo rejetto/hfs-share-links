@@ -1,10 +1,11 @@
 exports.description = "Create links to download a file, or access a folder, without login"
-exports.version = 3.23
+exports.version = 3.3
 exports.apiRequired = 12.92 // checkVfsPermission
 exports.repo = "rejetto/hfs-share-links"
 exports.frontend_js = "main.js"
 exports.preview = ["https://github.com/user-attachments/assets/c4904e7a-c6e3-457c-bab7-3d4f8328b3c7", "https://github.com/user-attachments/assets/1a49e538-078c-406c-a38e-6df391c42813"]
 exports.changelog = [
+    { "version": 3.3, "message": "Create permanent file and folder links from the file menu. New first-access timers can start when a download finishes. Fixed folder expiration, link ownership and permission checks. Sign in to create or manage links." },
     { "version": 3.23, "message": "Fix: folder link recipients could extend their access" },
     { "version": 3.22, "message": "Workaround for crash on HFS 3.3.0-3.3.2" },
     { "version": 3.21, "message": "Security: prevent share-links from granting permissions the creator does not have" },
