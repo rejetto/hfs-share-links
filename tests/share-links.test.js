@@ -47,6 +47,7 @@ test('HFS 0.57.16 Admin seeds new links with their defaults and preserves unknow
     const initial = typeof fields === 'function' ? fields(false) : fields
     const defaults = Object.fromEntries(Object.entries(initial).map(([key, field]) => [key, field.defaultValue]))
     assert.equal(defaults.by, null)
+    assert.equal(defaults.downloadMustFinish, true)
     assert.equal(defaults.days, 1)
     assert.deepEqual(plugin.config.links.defaultValue, [])
     for (const owner of [{}, { by: '' }, { by: 'u' }, { by: null }])
@@ -127,6 +128,48 @@ test('folder links already on the target path do not redirect', async () => {
     await middleware(ctx)
 
     assert.deepEqual(ctx.redirects, [])
+})
+
+test('a zero-duration first-access folder cannot grant access, and stays editable in Admin', async () => {
+    const links = [{ token: 'legacy', uri: '/f/', by: 'u', isFolder: true, perms: ['list'], daysStartOnAccess: true, days: 0 }]
+    const state = makePlugin({ links })
+    await assert.rejects(state.customRest.link({ uri: '/f/', days: 0 }, makeCtx()), /positive duration/)
+    const ctx = makeCtx({ path: '/f/', query: { sharelink: 'legacy' } })
+    assert.equal(await state.customRest.get_sharelink_access({ uri: '/f/' }, ctx), false)
+    assert.equal(state.links.length, 1)
+    assert.equal(state.links[0].token, 'legacy')
+})
+
+test('Admin initializes the download choice and validates manually entered folder URIs', async () => {
+    // Admin evaluates the exported field builder in the browser, then seeds Add from fields(false)
+    const fields = (0, eval)('(' + plugin.config.links.fields.toString() + ')')
+    assert.equal(fields(false).downloadMustFinish.defaultValue, true)
+    assert.ok(!fields({ uri: '/f/', expiration: new Date() }).downloadMustFinish)
+    const row = { uri: '/f/', token: 'admin', perms: ['list'], daysStartOnAccess: true, days: 0 }
+    assert.equal(typeof fields(row).days.getError(0), 'string')
+    assert.equal(fields(row).days.getError(1), false)
+    assert.equal(fields({ ...row, uri: '/file.txt' }).days.getError(0), false)
+    for (const [days, available] of [[0, false], [1, true]]) {
+        const state = makePlugin({ links: [{ ...row, days }] })
+        const ctx = makeCtx({ path: '/f/', query: { sharelink: 'admin' } })
+        assert.equal(await state.customRest.get_sharelink_access({ uri: '/f/' }, ctx), available)
+    }
+})
+
+test('only folder links offering listing start their timer on an empty listing', async () => {
+    for (const [perm, starts] of [['list', true], ['upload', false]]) {
+        const state = makePlugin({ links: [
+            { token: 'folder', uri: '/f/', by: 'u', isFolder: true, daysStartOnAccess: true, days: 1, perms: [perm] },
+        ] })
+        const ctx = makeCtx({ path: '/f/', query: { sharelink: 'folder' } })
+        Object.assign(ctx, { status: 200, method: 'GET', res: {}, body: '<html></html>' })
+        const after = await state.middleware(ctx)
+        after()
+        assert.equal(state.links[0].expiration, undefined)
+        ctx.state.browsing = '/f/'
+        after()
+        assert.equal(state.links[0].expiration > Date.now(), starts)
+    }
 })
 
 test('only a completed file download consumes a first-access link', async () => {
@@ -230,7 +273,7 @@ test('the first completed final range starts the timer despite an unrelated conf
 })
 
 test('legacy links and explicit start-at-download links start on accepted GET, including partial reads', async () => {
-    for (const options of [{}, { startAtDownload: true }]) {
+    for (const options of [{}, { downloadMustFinish: false }]) {
         const { state, request } = makeFileDownload(1, options)
         const head = request({ method: 'HEAD' })
         await state.middleware(head.ctx)
@@ -248,7 +291,7 @@ test('legacy links and explicit start-at-download links start on accepted GET, i
 test('new first-access downloads default to completion', async () => {
     const state = makePlugin()
     await state.customRest.link({ uri: '/file.txt', days: 1 }, makeCtx())
-    assert.equal(state.links[0].startAtDownload, false)
+    assert.equal(state.links[0].downloadMustFinish, true)
 })
 
 test('a stopped plugin cannot consume a link after a download finishes', async () => {
@@ -260,7 +303,7 @@ test('a stopped plugin cannot consume a link after a download finishes', async (
     assert.equal(state.links.length, 1)
 })
 
-function makeFileDownload(days = 0, mode = { startAtDownload: false }) {
+function makeFileDownload(days = 0, mode = { downloadMustFinish: true }) {
     const state = makePlugin({
         links: [{ token: 'file', uri: '/file.txt', by: 'u', daysStartOnAccess: true, days, ...mode }],
         serveFileNode(ctx, node) { ctx.state.fileSource = node.source },
@@ -358,7 +401,7 @@ test('existing folder links copy the saved short-url preference', async () => {
 })
 
 function makePlugin({ links = [], baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {},
-    urlToNode = async uri => ({ uri, source: '/tmp/source', isFolder: uri.endsWith('/') }), hasPermission = () => true,
+    urlToNode = async uri => ({ uri, parent: { uri: '/' }, source: '/tmp/source', isFolder: uri.endsWith('/') }), hasPermission = () => true,
     fs = require('node:fs/promises') } = {}) {
     const state = { links: links.slice(), events: {}, accounts: new Map([['u', { username: 'u' }]]) }
     let updateLinks

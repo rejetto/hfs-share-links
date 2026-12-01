@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
 const test = require('node:test')
 
 const plugin = require('../dist/plugin.js')
@@ -107,6 +108,26 @@ test('folder names containing percent escapes and reserved characters stay disti
     assert.equal(hasPermission({ ...folder, name: '%23' }, 'can_read', ctx), false)
 })
 
+test('a nested folder starts the timer of the grant that authorized the operation', async () => {
+    const links = [
+        { token: 'outer', uri: '/', by: 'other' },
+        { token: 'inner', uri: '/Movies/', by: 'member' },
+    ].map(link => ({ ...link, isFolder: true, perms: ['list'], daysStartOnAccess: true, days: 1 }))
+    const { middleware, nodes, hasPermission, accounts, savedLinks } = makePlugin([], [], links)
+    accounts.set('other', { username: 'other' })
+    nodes['/Movies/'].can_list = ['member']
+    const ctx = {
+        path: '/~/api/get_file_list', method: 'POST', query: {}, status: 200, res: {},
+        state: { params: { uri: '/Movies/' } }, cookies: { get: () => 'outer~inner', set() {} },
+    }
+    const after = await middleware(ctx)
+    assert.ok(hasPermission(nodes['/Movies/'], 'can_list', ctx))
+    ctx.state.browsing = '/Movies/'
+    after()
+    assert.equal(savedLinks.at(-1).token, 'inner')
+    assert.ok(savedLinks.at(-1).expiration > Date.now())
+})
+
 test('the most recently opened link determines permissions for the same folder', async () => {
     const links = [['list'], ['read']].map(perms => ({ token: perms[0], perms, uri: '/Movies/', isFolder: true }))
     const { visit, nodes, hasPermission, customRest } = makePlugin([], [], links)
@@ -129,6 +150,51 @@ test('the last-opened folder link also wins across two active plugin copies', as
     await second.middleware(ctx)
     assert.equal(first.hasPermission(first.nodes['/Movies/'], 'can_read', ctx), false)
     assert.equal(second.hasPermission(second.nodes['/Movies/'], 'can_list', ctx), true)
+})
+
+test('one nested folder link across active copies receives the listing or upload timer', async () => {
+    for (const [cookie, allowedIssuers, outerTimed, expected] of [
+        [['outer', 'inner'], ['outer', 'inner'], true, 'outer'],
+        [['inner', 'outer'], ['outer', 'inner'], true, 'inner'],
+        [['outer', 'inner'], ['inner'], true, 'inner'],
+        [['outer', 'inner'], ['outer', 'inner'], false, undefined],
+        [['outer', 'inner'], [], true, 'outer'],
+        [['shared'], ['outer'], true, 'outer'],
+    ]) {
+        const uri = '/Movies/'
+        for (const perm of ['can_list', 'can_upload']) {
+            const listeners = []
+            const outer = copy(listeners, 'outer', '/', outerTimed)
+            const inner = copy(listeners, 'inner', uri, true)
+            const uploading = perm === 'can_upload'
+            const node = inner.nodes[uri]
+            node[perm] = allowedIssuers
+            const ctx = { path: uploading ? uri + 'clip.txt' : '/~/api/get_file_list', method: uploading ? 'PUT' : 'POST',
+                query: {}, status: 200, res: {}, state: { params: { uri } },
+                cookies: { get: () => encodeURIComponent(JSON.stringify(cookie)), set() {} } }
+            const callbacks = await Promise.all([inner.middleware(ctx), outer.middleware(ctx)])
+            assert.ok(inner.hasPermission(node, perm, ctx))
+            if (uploading) {
+                const event = { ctx }
+                for (const handler of listeners.uploadStart) handler(event)
+                event.fileStream = new EventEmitter()
+                await Promise.resolve()
+                event.fileStream.emit('open')
+            }
+            else ctx.state.browsing = uri
+            for (const after of callbacks) after?.()
+            const started = [...inner.savedLinks, ...outer.savedLinks].map(link => link.by)
+            assert.deepEqual(started, expected ? [expected] : [])
+        }
+
+        function copy(listeners, by, uri, timed) {
+            const token = cookie.length === 1 ? cookie[0] : by
+            const result = makePlugin(['can_list', 'can_upload'], listeners, [{ token, uri, by, isFolder: true,
+                perms: ['list', 'upload'], daysStartOnAccess: timed, days: 1 }])
+            result.accounts.set(by, { username: by })
+            return result
+        }
+    }
 })
 
 function makePlugin(directPermissions, listeners = [], links) {

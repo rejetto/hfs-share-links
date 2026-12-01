@@ -38,6 +38,8 @@
                                     const permanent = unit === 'never'
                                     const days = permanent ? 0 : Number(data.get('ttl')) / unitFactors[unit]
                                     const onAccess = data.get('daysStartOnAccess')
+                                    if (isFolder && !permanent && onAccess && !(days > 0))
+                                        return HFS.dialogLib.alertDialog(t("Folder links need a positive duration from first access"), 'warning')
                                     if (!permanent && !onAccess && !days)
                                         return HFS.dialogLib.alertDialog(t(`0 {unit} works only when you enable "Time starts from first access"`, { unit: unitLabels[unit] }), 'warning')
                                     const pars = { uri: entry.uri, token: data.get('token') }
@@ -45,7 +47,7 @@
                                         ? { isFolder, perms: data.getAll('perms'), includePath: Boolean(data.get('includePath')) }
                                         : { dl: Boolean(data.get('forceDownload')), deleteFileOnExpiration: Boolean(data.get('deleteFileOnExpiration')) })
                                     if (permanent) pars.daysStartOnAccess = false
-                                    else Object.assign(pars, onAccess ? { days, unit, startAtDownload: Boolean(data.get('startAtDownload')) } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
+                                    else Object.assign(pars, onAccess ? { days, unit, downloadMustFinish: Boolean(data.get('downloadMustFinish')) } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
                                     HFS.customRestCall('link', pars).then(res => {
                                         close()
                                         const rec = withEntryUri(res)
@@ -72,9 +74,9 @@
                                     t("Time starts from first access"),
                                 ),
                                 firstAccess && unit !== 'never' && h('label', { className: 'field' },
-                                    h('input', { type: 'checkbox', name: 'startAtDownload', value: 1 }),
-                                    t("Start timer when download begins"),
-                                    h('small', {}, t(" Otherwise, a completed download or resume reaching the last byte starts the timer. Interrupted downloads can be retried.")),
+                                    h('input', { type: 'checkbox', name: 'downloadMustFinish', defaultChecked: true, value: 1 }),
+                                    t("Start timer when the download finishes"),
+                                    h('small', {}, t(" An interrupted download does not start the timer when this is checked. A completed resume reaching the last byte counts.")),
                                 ),
                                 isFolder && h('fieldset', { style: { display: 'flex', flexWrap: 'wrap', gap: '1em', padding: '.8em' } },
                                     h('legend', {}, t("Permissions")),

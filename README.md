@@ -8,6 +8,10 @@ Access the menu of any file, and then click "share-link". You'll see something l
 
 <img width="254" alt="image" src="https://github.com/user-attachments/assets/78cdfad2-3d4b-42f7-aa4b-37db4bf3c244" />
 
+With **Time starts from first access**, a new link starts its timer when a download finishes, including a resumed download that reaches the last byte. An interrupted download leaves the timer pending, so the link can still be used. Uncheck **Start timer when the download finishes** to start the timer as soon as HFS accepts a download. Existing links keep their original start-on-accept behavior.
+
+For folder links, a successful listing or deletion, or an accepted upload, also starts the timer. Downloads inside a folder and ZIP downloads use the same checkbox. A folder needs a positive duration when its timer starts on first access. For a file, zero closes the link to new requests at the selected trigger; downloads already accepted can finish.
+
 ---
 
 On the Admin-panel you will see

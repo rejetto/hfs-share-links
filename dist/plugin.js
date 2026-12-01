@@ -45,13 +45,18 @@ exports.config = () => ({
             token: { required: true, $hideUnder: true },
             expiration: { type: 'date_time', label: "Expiration date", $hideUnder: 'sm', $width: 1, sm: 6,
                 $render: ({ value, row }) => value ? new Date(value).toLocaleString()
+                    : row.daysStartOnAccess && (row.isFolder ?? row.uri?.endsWith('/')) && !(row.days > 0) ? "Disabled: set a positive duration"
                     : row.daysStartOnAccess ? `Expires in ${row.days} day(s) after first access` : "No expiration"
             },
-            days: !values.expiration && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2 },
+            days: !values.expiration && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2,
+                getError: value => values.daysStartOnAccess && (values.isFolder ?? values.uri?.endsWith('/')) && !(value > 0)
+                    && "Folder links need a positive duration from first access",
+            },
             daysStartOnAccess: !values.expiration && { $hideUnder: true, type: 'boolean', xs: 7, sm: 5 },
-            startAtDownload: !!values.daysStartOnAccess && !values.expiration && { type: 'boolean', label: "Start timer when download begins", sm: 6 },
+            // Admin calls fields(false) to seed new rows, before any first-access option is selected
+            downloadMustFinish: (!values || values.daysStartOnAccess && !values.expiration) && { type: 'boolean', label: "Start timer when the download finishes", defaultValue: true, $hideUnder: true, sm: 6 },
             deleteFileOnExpiration: { type: 'boolean', defaultValue: false, sm: 5 },
-            includePath: !!values.isFolder && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },
+            includePath: Boolean(values.isFolder ?? values.uri?.endsWith('/')) && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },
             creation: { $hideUnder: 900, disabled: true, placeholder: "unknown", xs: 6, sm: 4, $mergeRender: { by: {} },
                 type: (!values || values.creation) && 'date_time', }, // no type to show placeholder (values is false for table, not form)
             // HFS calls fields(false) for add defaults; editing a legacy row must preserve its unknown owner
@@ -80,6 +85,7 @@ exports.init = api => {
     let links = []
     let folderLinksByToken = new Map()
     const timers = require('./linkTimers')(startTimer, deleteLinkedFileOnExpiration, api.log)
+    api.events.on('uploadStart', timers.uploadStarted)
     const shareLinkCookieRefreshed = Symbol('shareLinkCookieRefreshed')
     // multiple installed copies must clear the same request tokens during link creation
     const shareLinkTokens = Symbol.for('rejetto/hfs-share-links:tokens')
@@ -127,7 +133,7 @@ exports.init = api => {
                 const by = allowedCreator(ctx)
                 if (!by) throw 401
                 // ownership and other server metadata must never come from the request
-                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'startAtDownload', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
+                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'downloadMustFinish', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
                 if (!values.uri)
                     throw "missing uri"
                 // a new link can outlive the current one, so only the creator's independent permissions count
@@ -146,7 +152,12 @@ exports.init = api => {
                 }
                 // older clients omit this flag when requesting a first-access timer
                 values.daysStartOnAccess = !values.expiration && values.daysStartOnAccess !== false
-                if (values.daysStartOnAccess) values.startAtDownload = values.startAtDownload === true
+                if (values.isFolder && values.daysStartOnAccess) {
+                    values.days ??= 1
+                    if (!Number.isFinite(values.days) || values.days <= 0)
+                        throw "Folder links need a positive duration from first access"
+                }
+                if (values.daysStartOnAccess) values.downloadMustFinish = values.downloadMustFinish !== false
                 values.deleteFileOnExpiration = !values.isFolder && Boolean(values.deleteFileOnExpiration)
                 if (!values.isFolder)
                     delete values.includePath
@@ -201,26 +212,28 @@ exports.init = api => {
             const tokens = getShareLinkTokens(ctx)
             if (tokens.length)
                 ctx[shareLinkTokens] = tokens
+            const trackFolder = timers.folderRequest(ctx, tokens, getFolderLinkAccess, normalizeUri)
             const queryToken = ctx.query.sharelink
-            if (!queryToken) return
+            if (!queryToken) return trackFolder
             const link = _.find(links, { token: queryToken })
             if (!link) return
             if (isExpired(link))
                 return void purgeExpiredLinks()
             if (link.uri.endsWith('/')) {
-                setShareLinkCookie(ctx, queryToken)
                 const access = getFolderLinkAccess(queryToken)
-                if (access && !isLinkForNormalizedUri(access, normalizeUri(ctx.path))) {
+                if (!access) return
+                setShareLinkCookie(ctx, queryToken)
+                if (!isLinkForNormalizedUri(access, normalizeUri(ctx.path))) {
                     const redirectPath = getRequestPathForUri(link.uri, ctx)
                     if (redirectPath)
                         return ctx.redirect(ctx.state.revProxyPath + redirectPath + '?sharelink=' + encodeURIComponent(queryToken))
                 }
-                return
+                return trackFolder
             }
             ctx.stop()
             timers.trackDownload(link, ctx)
             const node = await urlToNode(link.uri, ctx)
-            if (!node) return
+            if (!node || !link.days && !links.includes(link) || isExpired(link)) return
             if (nodeIsFolder(node) || !issuerHasPermission(link, node, 'can_read')) {
                 ctx.status = 403
                 return
@@ -270,6 +283,8 @@ exports.init = api => {
     }
 
     function normalizeLink(link) {
+        // the Admin URI picker marks folders with a trailing slash but does not store isFolder
+        if (link.isFolder === undefined && link.uri?.endsWith('/')) link.isFolder = true
         if (link.expiration) return link
         if (link.unit === 'd' || link.unit === 'h' || link.unit === 'm') return link
         return { ...link, unit: 'd' }
@@ -285,6 +300,8 @@ exports.init = api => {
     function getFolderLinkAccess(token) {
         const access = folderLinksByToken.get(token)
         if (!access || isExpired(access.link)) return
+        // old zero-duration folder timers never ran; retain the record for the administrator to repair
+        if (!access.link.expiration && access.link.daysStartOnAccess && !(access.link.days > 0)) return
         return access
     }
 
@@ -295,7 +312,10 @@ exports.init = api => {
             const access = getFolderLinkAccess(token)
             if (!access || !isLinkForNormalizedUri(access, normalizedUri)) continue
             if (perm) {
-                if (access.perms.has(perm) && issuerHasPermission(access.link, node, perm)) return access
+                if (access.perms.has(perm) && issuerHasPermission(access.link, node, perm)) {
+                    ctx[timers.recordFolderGrant]?.(normalizedUri, perm, access)
+                    return access
+                }
             }
             // a heartbeat keeps upload-only and other non-listing links alive too
             else if ([...access.perms].some(p => issuerHasPermission(access.link, node, p))) return access
@@ -408,7 +428,7 @@ exports.init = api => {
     }
 
     function safeLink(link) {
-        const ret = _.pick(link, ['token', 'expiration', 'days', 'daysStartOnAccess', 'startAtDownload', 'unit', 'dl', 'includePath'])
+        const ret = _.pick(link, ['token', 'expiration', 'days', 'daysStartOnAccess', 'downloadMustFinish', 'unit', 'dl', 'includePath'])
         return ret
     }
 
