@@ -71,3 +71,28 @@ test('folder timers observe the actual operation and ignore permission probes an
         return timers.folderRequest(ctx, ['share'], () => candidate, String)
     }
 })
+
+test('a WebDAV listing starts the folder timer, but inspecting the folder itself does not', () => {
+    const link = { daysStartOnAccess: true, days: 1 }
+    const candidate = { link, normalizedUri: '/shared/', perms: new Set(['can_list']) }
+    let starts = 0
+    const timers = linkTimers(() => { starts++ }, () => {})
+    for (const [depth, expected, path = '/shared/'] of [['0', 0], ['1', 1], ['infinity', 2], ['1', 3, '//shared/']]) {
+        const ctx = { method: 'PROPFIND', query: {}, path, status: 207, res: {}, state: {}, get: () => depth }
+        timers.folderRequest(ctx, ['share'], () => candidate, String)()
+        assert.equal(starts, expected)
+    }
+})
+
+test('a WebDAV listing with repeated leading slashes starts the timer of the link that authorized it', () => {
+    const started = []
+    const timers = linkTimers(link => started.push(link.token), () => {})
+    const [outer, inner] = [['outer', '/'], ['inner', '/shared/']].map(([token, normalizedUri]) =>
+        ({ link: { token, daysStartOnAccess: true, days: 1 }, normalizedUri, perms: new Set(['can_list']) }))
+    const accesses = { outer, inner }
+    const ctx = { method: 'PROPFIND', query: {}, path: '//shared/', status: 207, res: {}, state: {}, get: () => '1' }
+    const finish = timers.folderRequest(ctx, ['outer', 'inner'], token => accesses[token], String)
+    ctx[timers.recordFolderGrant]('/shared/', 'can_list', inner)
+    finish()
+    assert.deepEqual(started, ['inner'])
+})

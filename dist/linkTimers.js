@@ -49,8 +49,10 @@ module.exports = function linkTimers(start, log) {
         if (choices.length > candidates.length)
             choices.sort((a, b) => tokens.indexOf(a.link.token) - tokens.indexOf(b.link.token))
         if (!candidates.some(({ link }) => link.daysStartOnAccess && !link.expiration)) return
+        // like HFS, WebDAV ignores repeated leading slashes
+        const targetUri = ctx.method === 'PROPFIND' ? ctx.path.replace(/^\/+/, '/') : ctx.path
         if (!ctx[recordFolderGrant]) {
-            const target = normalizedPath(ctx.path)
+            const target = normalizedPath(targetUri)
             const listUri = (ctx.state.params || ctx.query).uri
             const listing = typeof listUri === 'string' ? normalizedPath(listUri) : '/'
             const uploadParent = ctx.method === 'PUT' && normalizedPath(ctx.path.slice(0, ctx.path.lastIndexOf('/') + 1))
@@ -70,6 +72,11 @@ module.exports = function linkTimers(start, log) {
         return () => {
             if (ctx.status < 200 || ctx.status >= 300 || ctx.state.serveApp) return
             if (ctx.method === 'DELETE') return action(ctx.path, 'can_delete')
+            // a WebDAV listing never sets browsing; like HFS, depth 0 only inspects the folder itself
+            if (ctx.method === 'PROPFIND') {
+                if (Number(ctx.get('depth')) !== 0) action(targetUri, 'can_list')
+                return
+            }
             // HFS sets browsing after get_file_list has authorized the folder, including an empty one
             if (ctx.state.browsing && ctx.res._hasBody !== false) return action(ctx.state.browsing, 'can_list')
             if (!isGet(ctx)) return
