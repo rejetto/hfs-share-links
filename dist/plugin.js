@@ -222,6 +222,8 @@ exports.init = api => {
                 const allowed = makeAllowedPerms(values.perms)
                 if (!values.isFolder || !allowed.size) allowed.add('can_read')
                 for (const perm of allowed) {
+                    // zip is an extra of Download: recipients get it only while the creator has it, which is checked at each access
+                    if (perm === 'can_archive') continue
                     if (hasPermission(node, perm, ctx)) continue
                     if (perm === 'can_delete' && values.isFolder
                         && hasPermission(await childForDeletePermission(node), perm, ctx)) continue

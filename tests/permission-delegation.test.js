@@ -27,6 +27,12 @@ test('only independent permissions count when creating a link', async () => {
     }
 })
 
+test('a creator who can download but not zip can still share a folder for download', async () => {
+    const { visit, customRest, savedLinks } = makePlugin(['can_read'])
+    await customRest.link({ uri: '/Movies/', perms: ['read'] }, await visit())
+    assert.deepEqual(savedLinks.at(-1).perms, ['read'])
+})
+
 test('a share-link cookie does not prevent independently authorized sharing', async () => {
     const { visit, customRest, savedLinks } = makePlugin(['can_read', 'can_list', 'can_see'])
     await customRest.link({ uri: '/Movies/', perms: ['list'] }, await visit())
