@@ -234,10 +234,10 @@
     function checkShareLinkAccess(uri) {
         HFS.customRestCall('get_sharelink_access', { uri }).then(active => {
             if (active) {
-                if (skipNextAccessToast)
-                    skipNextAccessToast = false
-                else
+                // browsing inside the shared folder must not repeat the notice
+                if (!refreshTimer && !skipNextAccessToast)
                     HFS.toast(t("Share-link access restored from this browser"), 'info')
+                skipNextAccessToast = false
                 startRefresh()
             }
             else if (refreshTimer) {

@@ -600,6 +600,17 @@ test('existing folder links copy the saved short-url preference', async () => {
     }
 })
 
+test('the cookie notice appears once while browsing a shared folder', async () => {
+    await withAccessChecks(async ({ navigate, answers, toasts }) => {
+        for (const uri of ['/shared/', '/shared/sub/', '/shared/']) {
+            navigate(uri)
+            answers.pop()(true)
+            await Promise.resolve()
+        }
+        assert.equal(toasts.length, 1)
+    })
+})
+
 function makePlugin({ links = [], config = {}, baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {},
     urlToNode = async uri => ({ uri, parent: { uri: '/' }, source: '/tmp/source', isFolder: uri.endsWith('/') }), hasPermission = () => true,
     accounts = new Map([['u', { username: 'u' }]]), fs = require('node:fs/promises') } = {}) {
@@ -652,6 +663,34 @@ function makePlugin({ links = [], config = {}, baseUrl = 'http://localhost', roo
         return ctx
     }
     return Object.assign(state, ret, { creatorCtx })
+}
+
+async function withAccessChecks(run) {
+    const state = { toasts: [], cleared: [], answers: [] }
+    const oldGlobals = pickGlobals(['HFS', 'location', 'history', 'setInterval', 'clearInterval'])
+    Object.assign(global, {
+        location: { search: '', pathname: '/' },
+        history: { replaceState() {} },
+        setInterval: () => 1,
+        clearInterval: id => state.cleared.push(id),
+        HFS: {
+            h, t: x => x, _: makeLodash(), getPluginPublic: () => '/', onEvent() {},
+            toast: text => state.toasts.push(text),
+            customRestCall: () => new Promise(resolve => state.answers.push(resolve)),
+            watchState(_key, cb) {
+                state.navigate = uri => cb(HFS.state.uri = uri)
+            },
+            state: { uri: '/' },
+        },
+    })
+    delete require.cache[require.resolve('../dist/public/main.js')]
+    try {
+        require('../dist/public/main.js')
+        await run(state)
+    }
+    finally {
+        restoreGlobals(oldGlobals)
+    }
 }
 
 function makeCtx({ url = 'http://localhost/', path = '/', query = {}, root, revProxyPath = '' } = {}) {
