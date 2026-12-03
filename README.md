@@ -1,6 +1,6 @@
 # Share-links for HFS
 
-Share files and folders with HFS 0.57.16 or later.
+Share files and folders with HFS 3.4 or later.
 
 Sign in to create and manage your share-links. Recipients can use them without signing in.
 
@@ -10,7 +10,7 @@ Open the menu of a file or folder and choose **Share-links**. Under **Time to li
 
 With **Time starts from first access**, a new link starts its timer when a download finishes, including a resumed download that reaches the last byte. An interrupted download leaves the timer pending, so the link can still be used. Uncheck **Start timer when the download finishes** to start the timer as soon as HFS accepts a download. Existing links keep their original start-on-accept behavior.
 
-A folder link starts its timer on a successful listing or deletion, or an accepted upload, when the link grants the corresponding permission. For an upload-only link, browsing the folder with your own account leaves the timer pending. Downloads inside a folder and ZIP downloads use the same checkbox. A folder needs a positive duration when its timer starts on first access. For a file, zero closes the link to new requests at the selected trigger. Downloads already accepted can finish.
+A folder link starts its timer on a successful listing or deletion, or an accepted upload, when the link offers that operation, even if the visitor's own account already allowed it. For an upload-only link, browsing the folder with your own account leaves the timer pending. Downloads inside a folder and ZIP downloads use the same checkbox. A folder needs a positive duration when its timer starts on first access. For a file, zero closes the link to new requests at the selected trigger. Downloads already accepted can finish.
 
 If an expired link is waiting to delete a file, renaming the creator updates that pending deletion. On HFS 3.5 or later, **Remove references** in the account deletion dialog cancels it. Stopping or reloading the plugin also cancels pending file deletions.
 
