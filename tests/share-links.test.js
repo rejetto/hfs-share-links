@@ -715,11 +715,25 @@ function makePlugin({ links = [], config = {}, baseUrl = 'http://localhost', roo
     return Object.assign(state, ret, { creatorCtx })
 }
 
-async function withAccessChecks(run) {
+test('the cookie notice still appears after opening an expired link', async () => {
+    await withAccessChecks(async ({ navigate, answers, toasts }) => {
+        navigate('')
+        assert.equal(answers.length, 0)
+        navigate('/expired/')
+        answers.pop()(false)
+        await Promise.resolve()
+        navigate('/shared/')
+        answers.pop()(true)
+        await Promise.resolve()
+        assert.equal(toasts.length, 1)
+    }, '?sharelink=expired')
+})
+
+async function withAccessChecks(run, search = '') {
     const state = { toasts: [], cleared: [], answers: [] }
     const oldGlobals = pickGlobals(['HFS', 'location', 'history', 'setInterval', 'clearInterval'])
     Object.assign(global, {
-        location: { search: '', pathname: '/' },
+        location: { search, pathname: '/' },
         history: { replaceState() {} },
         setInterval(refresh) {
             state.refresh = refresh

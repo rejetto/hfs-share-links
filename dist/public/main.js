@@ -232,6 +232,8 @@
     HFS.watchState('uri', checkShareLinkAccess, true)
 
     function checkShareLinkAccess(uri) {
+        // HFS has no current folder yet when the plugin loads
+        if (!uri) return
         HFS.customRestCall('get_sharelink_access', { uri }).then(active => {
             // a late answer about a folder already left must not stop the refresh for the current one
             if (uri !== HFS.state.uri) return
@@ -239,13 +241,14 @@
                 // browsing inside the shared folder must not repeat the notice
                 if (!refreshTimer && !skipNextAccessToast)
                     HFS.toast(t("Share-link access restored from this browser"), 'info')
-                skipNextAccessToast = false
                 startRefresh()
             }
             else if (refreshTimer) {
                 clearInterval(refreshTimer)
                 refreshTimer = undefined
             }
+            // only the answer about the link just opened goes without notice, even when that link has expired
+            skipNextAccessToast = false
         })
     }
 
