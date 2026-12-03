@@ -233,6 +233,8 @@
 
     function checkShareLinkAccess(uri) {
         HFS.customRestCall('get_sharelink_access', { uri }).then(active => {
+            // a late answer about a folder already left must not stop the refresh for the current one
+            if (uri !== HFS.state.uri) return
             if (active) {
                 // browsing inside the shared folder must not repeat the notice
                 if (!refreshTimer && !skipNextAccessToast)
@@ -250,12 +252,7 @@
     function startRefresh() {
         if (refreshTimer) return
         // refresh through the backend so the share token can stay httpOnly
-        refreshTimer = setInterval(() =>
-            HFS.customRestCall('get_sharelink_access', { uri: HFS.state.uri }).then(active => {
-                if (active) return
-                clearInterval(refreshTimer)
-                refreshTimer = undefined
-            }), 60_000)
+        refreshTimer = setInterval(() => checkShareLinkAccess(HFS.state.uri), 60_000)
     }
 
 }

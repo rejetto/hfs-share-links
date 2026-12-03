@@ -611,6 +611,41 @@ test('the cookie notice appears once while browsing a shared folder', async () =
     })
 })
 
+test('a late answer for a folder already left does not stop the cookie refresh', async () => {
+    await withAccessChecks(async ({ navigate, answers, cleared }) => {
+        navigate('/shared/')
+        answers.pop()(true)
+        await Promise.resolve()
+        navigate('/elsewhere/')
+        navigate('/shared/')
+        const [elsewhere, shared] = answers
+        shared(true)
+        elsewhere(false)
+        await Promise.resolve()
+        assert.deepEqual(cleared, [])
+    })
+})
+
+test('a late periodic check from a folder already left does not stop the cookie refresh', async () => {
+    await withAccessChecks(async state => {
+        const { navigate, answers, cleared } = state
+        navigate('/shared/')
+        answers.pop()(true)
+        await Promise.resolve()
+        navigate('/elsewhere/')
+        answers.pop()(false)
+        await Promise.resolve()
+        state.refresh()
+        const lateRefresh = answers.pop()
+        navigate('/shared/')
+        answers.pop()(true)
+        await Promise.resolve()
+        lateRefresh(false)
+        await Promise.resolve()
+        assert.equal(cleared.length, 1)
+    })
+})
+
 function makePlugin({ links = [], config = {}, baseUrl = 'http://localhost', roots = {}, serveFileNode = () => {},
     urlToNode = async uri => ({ uri, parent: { uri: '/' }, source: '/tmp/source', isFolder: uri.endsWith('/') }), hasPermission = () => true,
     accounts = new Map([['u', { username: 'u' }]]), fs = require('node:fs/promises') } = {}) {
@@ -671,7 +706,10 @@ async function withAccessChecks(run) {
     Object.assign(global, {
         location: { search: '', pathname: '/' },
         history: { replaceState() {} },
-        setInterval: () => 1,
+        setInterval(refresh) {
+            state.refresh = refresh
+            return 1
+        },
         clearInterval: id => state.cleared.push(id),
         HFS: {
             h, t: x => x, _: makeLodash(), getPluginPublic: () => '/', onEvent() {},
