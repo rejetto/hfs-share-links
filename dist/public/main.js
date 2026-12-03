@@ -157,8 +157,8 @@
         }]
 
         function copy(rec) {
-            HFS.copyTextToClipboard(getShareUrl(rec))
-            HFS.toast(t("Share-link copied"), 'success')
+            HFS.copyTextToClipboard(getShareUrl(rec)).then(() => HFS.toast(t("Share-link copied"), 'success'),
+                () => HFS.toast(t("Could not copy the share-link"), 'error'))
         }
 
         async function showQr(rec) {

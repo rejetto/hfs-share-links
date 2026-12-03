@@ -544,6 +544,7 @@ test('expiration deletes only the current VFS file with live issuer permission o
 test('existing folder links copy the saved short-url preference', async () => {
     let fileMenu
     let copied
+    const toasts = []
     const oldGlobals = pickGlobals(['HFS', 'location', 'history', 'window', 'setInterval', 'clearInterval'])
     Object.assign(global, {
         location: { search: '', href: 'http://localhost/', pathname: '/' },
@@ -568,8 +569,11 @@ test('existing folder links copy the saved short-url preference', async () => {
                 baseUrl: 'http://localhost',
                 list: [{ token: 'short', includePath: false }],
             } : false,
-            copyTextToClipboard(text) { copied = text },
-            toast() {},
+            async copyTextToClipboard(text) {
+                if (copied) throw Error('denied')
+                copied = text
+            },
+            toast: (text, type) => toasts.push(type),
             misc: { formatTimestamp: x => String(x) },
             watchState() {},
             state: { uri: '/' },
@@ -594,6 +598,10 @@ test('existing folder links copy the saved short-url preference', async () => {
         copyButton.props.onClick()
 
         assert.equal(copied, 'http://localhost/?sharelink=short')
+        // the browser can refuse the clipboard, and then nothing was copied
+        copyButton.props.onClick()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(toasts, ['success', 'error'])
     }
     finally {
         restoreGlobals(oldGlobals)
