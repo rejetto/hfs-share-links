@@ -1,10 +1,11 @@
 exports.description = "Create links to download a file, or access a folder, without login"
-exports.version = 3.31
+exports.version = 3.32
 exports.apiRequired = 13.6 // HFS 3.4, the oldest supported version
 exports.repo = "rejetto/hfs-share-links"
 exports.frontend_js = "main.js"
 exports.preview = ["https://github.com/user-attachments/assets/c4904e7a-c6e3-457c-bab7-3d4f8328b3c7", "https://github.com/user-attachments/assets/1a49e538-078c-406c-a38e-6df391c42813"]
 exports.changelog = [
+    { "version": 3.32, "message": "Expiration no longer depends on the clock of the device creating the link. Sharing a folder for download no longer requires permission to zip it. Fix: \"Share-link copied\" shown even when the copy failed, QR code unavailable until reload after a failed load, short first-access durations listed as 0, Admin offering \"Expire after\" where it is ignored" },
     { "version": 3.31, "message": "Fix: access could expire while browsing a shared folder, repeated cookie notice, missing link icon on names with accents or apostrophes, lost permissions with overlapping links, WebDAV listings not starting the first-access timer, links ignored on folders found by search" },
     { "version": 3.3, "message": "Create permanent file and folder links from the file menu. New first-access timers can start when a download finishes. Fixed folder expiration, link ownership and permission checks. Sign in to create or manage links." },
     { "version": 3.23, "message": "Fix: folder link recipients could extend their access" },
@@ -208,7 +209,7 @@ exports.init = api => {
             async link(values, ctx) {
                 if (!currentCreator(ctx)) throw 401
                 // ownership and other server metadata must never come from the request
-                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'days', 'daysStartOnAccess', 'downloadMustFinish', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
+                values = _.pick(values, ['uri', 'token', 'perms', 'expiration', 'expiresInDays', 'days', 'daysStartOnAccess', 'downloadMustFinish', 'unit', 'dl', 'includePath', 'deleteFileOnExpiration'])
                 if (!values.uri)
                     throw "missing uri"
                 // a new link can outlive the current one, so only the creator's independent permissions count
@@ -230,6 +231,15 @@ exports.init = api => {
                     throw "missing permission"
                 }
                 // older clients omit this flag when requesting a first-access timer
+                // a duration counted from now is dated here, because the expiration is judged by this clock and the creator's may differ
+                if (values.expiresInDays !== undefined && !values.expiration) {
+                    // the multiplication below would turn other types into a number
+                    if (!Number.isFinite(values.expiresInDays)) throw 400
+                    values.expiration = new Date(Date.now() + values.expiresInDays * 86400_000)
+                    // false also for a date that is not valid, which would never expire
+                    if (!(values.expiration > Date.now())) throw 400
+                }
+                delete values.expiresInDays
                 values.daysStartOnAccess = !values.expiration && values.daysStartOnAccess !== false
                 if (values.isFolder && values.daysStartOnAccess) {
                     values.days ??= 1

@@ -47,7 +47,8 @@
                                         ? { isFolder, perms: data.getAll('perms'), includePath: Boolean(data.get('includePath')) }
                                         : { dl: Boolean(data.get('forceDownload')), deleteFileOnExpiration: Boolean(data.get('deleteFileOnExpiration')) })
                                     if (permanent) pars.daysStartOnAccess = false
-                                    else Object.assign(pars, onAccess ? { days, unit, downloadMustFinish: Boolean(data.get('downloadMustFinish')) } : { expiration: new Date(Date.now() + days * 86400 * 1000) })
+                                    // the server dates the expiration, as this device's clock may be wrong
+                                    else Object.assign(pars, onAccess ? { days, unit, downloadMustFinish: Boolean(data.get('downloadMustFinish')) } : { expiresInDays: days })
                                     HFS.customRestCall('link', pars).then(res => {
                                         close()
                                         const rec = withEntryUri(res)

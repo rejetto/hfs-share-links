@@ -132,6 +132,16 @@ test('files and folders can be shared permanently while zero-day links keep thei
     }
     const timed = await state.customRest.link({ uri: '/file.txt', days: 0 }, state.creatorCtx())
     assert.equal(timed.daysStartOnAccess, true)
+    // the server dates a duration that does not wait for the first access, whatever the creator's clock says
+    const dated = await state.customRest.link({ uri: '/file.txt', expiresInDays: 2 }, state.creatorCtx())
+    assert.ok(Math.abs(new Date(dated.expiration) - Date.now() - 2 * 86400_000) < 5000)
+    assert.equal(dated.daysStartOnAccess, false)
+    assert.equal(dated.days, 0)
+    for (const expiresInDays of [0, 1e9, 'soon', true])
+        await assert.rejects(state.customRest.link({ uri: '/file.txt', expiresInDays }, state.creatorCtx()), x => x === 400)
+    // a duration next to a refused first access never dated anything
+    const undated = await state.customRest.link({ uri: '/file.txt', days: 2, daysStartOnAccess: false }, state.creatorCtx())
+    assert.equal(undated.expiration, undefined)
     // a link saved with a numeric token could be neither opened nor deleted
     await assert.rejects(state.customRest.link({ uri: '/file.txt', token: 5 }, state.creatorCtx()), x => x === 400)
 })
