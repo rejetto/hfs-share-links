@@ -602,6 +602,17 @@ test('existing folder links copy the saved short-url preference', async () => {
         copyButton.props.onClick()
         await new Promise(resolve => setImmediate(resolve))
         assert.deepEqual(toasts, ['success', 'error'])
+
+        // a script that failed to load is requested again at the next attempt
+        const qrButton = findNode(dialogOptions.Content(), node => node.tag === 'button' && node.props.title === 'QR code')
+        let loads = 0
+        global.HFS.loadScript = async () => { throw ++loads }
+        global.HFS.dialogLib.alertDialog = () => {}
+        for (let i = 0; i < 2; i++) {
+            qrButton.props.onClick()
+            await new Promise(resolve => setImmediate(resolve))
+        }
+        assert.equal(loads, 2)
     }
     finally {
         restoreGlobals(oldGlobals)

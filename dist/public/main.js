@@ -219,7 +219,11 @@
     function loadQr() {
         // load only when requested so normal file lists do not pay the QR cost
         if (!qrPromise)
-            qrPromise = HFS.loadScript(pluginPublic + 'lean-qr.js').then(() => window.LeanQR)
+            qrPromise = HFS.loadScript(pluginPublic + 'lean-qr.js').then(() => window.LeanQR, err => {
+                // a failed load must not be remembered, or the QR stays broken until the page is reloaded
+                qrPromise = undefined
+                throw err
+            })
         return qrPromise
     }
 
