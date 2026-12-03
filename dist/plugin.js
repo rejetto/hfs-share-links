@@ -244,6 +244,8 @@ exports.init = api => {
                 const by = currentCreator(ctx)
                 if (!by) throw 401
                 let {token} = values
+                // the token comes back as text in the link, so any other type could never be matched
+                if (token && typeof token !== 'string') throw 400
                 if (_.find(links, { token }))
                     throw "token already exists"
                 token ||= api.misc.randomId(25) // 128 bits of randomness

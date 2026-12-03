@@ -129,6 +129,8 @@ test('files and folders can be shared permanently while zero-day links keep thei
     }
     const timed = await state.customRest.link({ uri: '/file.txt', days: 0 }, state.creatorCtx())
     assert.equal(timed.daysStartOnAccess, true)
+    // a link saved with a numeric token could be neither opened nor deleted
+    await assert.rejects(state.customRest.link({ uri: '/file.txt', token: 5 }, state.creatorCtx()), x => x === 400)
 })
 
 test('includePath is saved only for folder links', async () => {
