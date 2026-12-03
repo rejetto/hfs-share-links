@@ -140,6 +140,21 @@ test('the most recently opened link determines permissions for the same folder',
     assert.equal(await customRest.get_sharelink_access({ uri: '/Movies/' }, ctx), true)
 })
 
+test('overlapping links refresh the cookie once, and never after a streamed listing has started', async () => {
+    const links = [['list', '/Movies/'], ['read', '/']].map(([perm, uri]) => ({ token: perm, perms: [perm], uri, isFolder: true }))
+    const { visit, nodes, hasPermission } = makePlugin([], [], links)
+    const ctx = await visit()
+    let writes = 0
+    ctx.cookies.set = () => { writes++ }
+    for (const perm of ['can_list', 'can_read', 'can_list', 'can_read'])
+        assert.ok(hasPermission(nodes['/Movies/clip.txt'], perm, ctx))
+    assert.equal(writes, 1)
+
+    const streaming = Object.assign(await visit(), { headerSent: true })
+    streaming.cookies.set = () => { throw Error('ERR_HTTP_HEADERS_SENT') }
+    assert.ok(hasPermission(nodes['/Movies/clip.txt'], 'can_read', streaming))
+})
+
 test('the last-opened folder link also wins across two active plugin copies', async () => {
     const listeners = []
     const make = perm => makePlugin([], listeners, [{ token: perm, perms: [perm], uri: '/Movies/', isFolder: true }])

@@ -380,8 +380,9 @@ exports.init = api => {
     }
 
     function setShareLinkCookie(ctx, token) {
-        if (ctx[shareLinkCookieRefreshed] === token) return
-        ctx[shareLinkCookieRefreshed] = token
+        // one write refreshes every token in the cookie, and a streamed listing keeps checking permissions after its headers are sent
+        if (ctx[shareLinkCookieRefreshed] || ctx.headerSent) return
+        ctx[shareLinkCookieRefreshed] = true
         // keep the cookie short-lived so folder access does not silently survive normal browsing
         ctx.cookies.set('sharelink', encodeURIComponent(JSON.stringify(getCookieShareLinkTokens(ctx, token).slice(0, 8))), { maxAge: 120_000, sameSite: 'strict', httpOnly: true })
     }
