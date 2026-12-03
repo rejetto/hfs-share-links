@@ -61,12 +61,13 @@ exports.config = () => ({
                     : row.daysStartOnAccess && row.uri?.endsWith('/') && !(row.days > 0) ? "Disabled: set a positive duration"
                     : row.daysStartOnAccess ? `Expires in ${row.days} day(s) after first access` : "No expiration"
             },
-            days: !values.expiration && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2,
-                getError: value => values.daysStartOnAccess && values.uri?.endsWith('/') && !(value > 0)
-                    && "Folder links need a positive duration from first access",
-            },
             daysStartOnAccess: !values.expiration && { $hideUnder: true, type: 'boolean', xs: 7, sm: 5 },
             // Admin calls fields(false) to seed new rows, before any first-access option is selected
+            // without first access the duration is ignored, so showing it would promise an expiration that never comes
+            days: (!values || values.daysStartOnAccess && !values.expiration) && { $hideUnder: true, type: 'number', label: "Expire after", unit: 'days', min: 0, step: .01, defaultValue: 1, xs: 5, sm: 2,
+                getError: value => values.uri?.endsWith('/') && !(value > 0)
+                    && "Folder links need a positive duration from first access",
+            },
             downloadMustFinish: (!values || values.daysStartOnAccess && !values.expiration) && { type: 'boolean', label: "Start timer when the download finishes", defaultValue: true, $hideUnder: true, sm: 6 },
             deleteFileOnExpiration: { type: 'boolean', defaultValue: false, sm: 5 },
             includePath: Boolean(values.uri?.endsWith('/')) && { type: 'boolean', label: "Include path in link", defaultValue: true, sm: 4 },

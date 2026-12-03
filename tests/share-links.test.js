@@ -49,6 +49,9 @@ test('HFS 0.57.16 Admin seeds new links with their defaults and preserves unknow
     assert.equal(defaults.by, null)
     assert.equal(defaults.downloadMustFinish, true)
     assert.equal(defaults.days, 1)
+    // the duration counts only from first access, so the form offers it only then
+    assert.ok(!fields({}).days)
+    assert.ok(fields({ daysStartOnAccess: true }).days)
     assert.deepEqual(plugin.config.links.defaultValue, [])
     for (const owner of [{}, { by: '' }, { by: 'u' }, { by: null }])
         assert.equal(fields(owner).by.defaultValue, undefined)
