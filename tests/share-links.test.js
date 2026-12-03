@@ -572,7 +572,7 @@ test('existing folder links copy the saved short-url preference', async () => {
             dialogLib: { newDialog: async opts => ({ close() {}, opts }), alertDialog(e) { throw e } },
             customRestCall: async name => name === 'get_links' ? {
                 baseUrl: 'http://localhost',
-                list: [{ token: 'short', includePath: false }],
+                list: [{ token: 'short', includePath: false, daysStartOnAccess: true, days: 0.1 / 24, unit: 'h' }],
             } : false,
             async copyTextToClipboard(text) {
                 if (copied) throw Error('denied')
@@ -599,6 +599,8 @@ test('existing folder links copy the saved short-url preference', async () => {
         const copyButton = findNode(dialogOptions.Content(), node =>
             node.tag === 'button' && flatten(node.children).some(x => typeof x === 'string' && x.includes('Copy link')))
         assert.ok(copyButton)
+        // a duration shorter than one unit must not read as zero
+        assert.ok(flatten(copyButton.children).includes(0.1))
 
         copyButton.props.onClick()
 

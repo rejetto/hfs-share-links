@@ -136,8 +136,9 @@
                                     },
                                         HFS.hIcon('copy'), ' ' + t("Copy link"),
                                         ' (',
+                                        // drop only the conversion error, since rounding to a fixed step would show a short duration as 0
                                         ...x.expiration ? [t("Expires:"), ' ', HFS.misc.formatTimestamp(x.expiration)]
-                                            : x.daysStartOnAccess ? [Math.round(x.days * unitFactors[x.unit]), ' ', unitLabels[x.unit], ' ', t("from first access")]
+                                            : x.daysStartOnAccess ? [Number((x.days * unitFactors[x.unit]).toPrecision(12)), ' ', unitLabels[x.unit], ' ', t("from first access")]
                                             : [t("No expiration")],
                                         ')'
                                     ),
