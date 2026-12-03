@@ -600,6 +600,21 @@ test('existing folder links copy the saved short-url preference', async () => {
     }
 })
 
+test('the file list marks shared entries whose names the frontend and the VFS encode differently', () => {
+    // the frontend escapes the apostrophe and leaves the accent, encodeURIComponent does the opposite
+    const { onDirEntry, creatorCtx } = makePlugin({ links: [
+        { token: 'file', by: 'u', uri: "/it%27s%20è.txt" },
+        { token: 'other', by: 'v', uri: "/it%27s%20è.txt" },
+        { token: 'folder', by: 'u', uri: '/è/', isFolder: true },
+    ] })
+    const root = { uri: '/' }
+    for (const n of ["it's è.txt", 'è/', 'plain.txt']) {
+        const entry = { n }
+        onDirEntry({ entry, node: { uri: '/' + n, parent: root }, ctx: creatorCtx() })
+        assert.equal(entry.shareLinks, n === 'plain.txt' ? undefined : 1)
+    }
+})
+
 test('the cookie notice appears once while browsing a shared folder', async () => {
     await withAccessChecks(async ({ navigate, answers, toasts }) => {
         for (const uri of ['/shared/', '/shared/sub/', '/shared/']) {

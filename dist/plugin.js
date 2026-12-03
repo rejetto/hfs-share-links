@@ -104,6 +104,7 @@ exports.init = api => {
     // an expired link still references its owner until its pending file deletion has been authorized
     const pendingDeletions = new Set()
     let folderLinksByToken = new Map()
+    let linksByNormalizedUri = new Map()
     const timers = require('./linkTimers')(startTimer, api.log)
     api.events.on('uploadStart', timers.uploadStarted)
     const shareLinkCookieRefreshed = Symbol('shareLinkCookieRefreshed')
@@ -125,6 +126,14 @@ exports.init = api => {
         })
         // checkVfsPermission runs once per permission check, so keep stable matching data out of its hot path
         folderLinksByToken = new Map(links.filter(x => x.isFolder).map(link => [link.token, makeFolderLinkAccess(link)]))
+        // the frontend and the VFS encode the same name differently, so file-list lookups need the normalized form
+        linksByNormalizedUri = new Map()
+        for (const link of links) {
+            const key = normalizeUri(link.uri || '')
+            const sameTarget = linksByNormalizedUri.get(key)
+            if (sameTarget) sameTarget.push(link)
+            else linksByNormalizedUri.set(key, [link])
+        }
     })
     // purge
     api.setInterval(purgeExpiredLinks, 60_000)
@@ -188,8 +197,8 @@ exports.init = api => {
         onDirEntry({ entry, node, ctx }) {
             const by = allowedCreator(ctx)
             if (!by) return
-            const uri = nodeToLinkUri(node, entry)
-            const count = links.filter(link => link.uri === uri && link.by === by && !isExpired(link)).length
+            const sameTarget = linksByNormalizedUri.get(normalizeUri(nodeToLinkUri(node, entry))) || []
+            const count = sameTarget.filter(link => link.by === by && !isExpired(link)).length
             if (count)
                 entry.shareLinks = count
         },
