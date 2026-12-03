@@ -339,7 +339,8 @@ exports.init = api => {
     function nodeToUrl(n) {
         let ret = ''
         while (n) {
-            const name = encodeURIComponent(getNodeName(n))
+            // a recursive listing prefixes each node's name with its search path, while vfsPath always ends with the node's own encoded name
+            const name = n.vfsPath?.split('/').pop() ?? encodeURIComponent(getNodeName(n))
             ret = name + '/' + ret
             n = n.parent
         }

@@ -155,6 +155,14 @@ test('overlapping links refresh the cookie once, and never after a streamed list
     assert.ok(hasPermission(nodes['/Movies/clip.txt'], 'can_read', streaming))
 })
 
+test('a search from a parent folder still applies a link on a nested folder', async () => {
+    const link = { token: 'nested', uri: '/Movies/Sub/', isFolder: true, perms: ['list'] }
+    const { visit, nodes, hasPermission } = makePlugin([], [], [link])
+    // HFS names the nodes of a recursive listing with their path from the searched folder
+    const found = { name: 'Movies/Sub', vfsPath: '/Movies/Sub', parent: nodes['/Movies/'] }
+    assert.ok(hasPermission(found, 'can_list', await visit()))
+})
+
 test('the last-opened folder link also wins across two active plugin copies', async () => {
     const listeners = []
     const make = perm => makePlugin([], listeners, [{ token: perm, perms: [perm], uri: '/Movies/', isFolder: true }])
